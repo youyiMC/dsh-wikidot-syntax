@@ -1,0 +1,5 @@
+- insert:
+    - id: wikidot-syntax
+      name: '@local/dsh-wikidot-syntax'
+      config: {}
+

@@ -1,0 +1,6 @@
+{
+  "source": "https://www.wikidot.com/doc-wiki-syntax:universal-escaping",
+  "checkedAt": "2026-12-22",
+  "liveExampleInput": "HTML entities: @<U umlaut: &#252;>@\n@<[[code]]>@\n@<Hello world @@ !!!!>@\n@<Something **not** bold>@\n@<[[module ListPages]]>@\n@<Copyright sign: &copy;>@\n@<[[/code]]>@\nOr, @<@&lt;>@ and @<&gt;@>@",
+  "liveExampleHtml": "<p>HTML entities: <span style=\"white-space: pre-wrap;\">U umlaut: ü</span><br><span style=\"white-space: pre-wrap;\">[[code]]</span><br><span style=\"white-space: pre-wrap;\">Hello world @@ !!!!</span><br><span style=\"white-space: pre-wrap;\">Something **not** bold</span><br><span style=\"white-space: pre-wrap;\">[[module ListPages]]</span><br><span style=\"white-space: pre-wrap;\">Copyright sign: ©</span><br><span style=\"white-space: pre-wrap;\">[[/code]]</span><br>Or, <span style=\"white-space: pre-wrap;\">@&lt;</span> and <span style=\"white-space: pre-wrap;\">&gt;@</span></p>"
+}

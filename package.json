@@ -1,0 +1,35 @@
+{
+  "name": "@local/dsh-wikidot-syntax",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Wikidot syntax tools for DeepSeek Harness, backed by ftml",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "cordis.patch.yml",
+    "bin",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE.md",
+    "docs"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-isolation=none"
+  }
+}

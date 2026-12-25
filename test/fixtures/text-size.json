@@ -1,0 +1,118 @@
+{
+  "source": "https://www.wikidot.com/doc-wiki-syntax:text-size",
+  "checkedAt": "2026-12-22",
+  "examples": [
+    {
+      "name": "relative-smaller",
+      "kind": "relative",
+      "input": "[[size smaller]]smaller text[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:smaller;\">smaller text</span>",
+      "ftmlHtml": "<p><span style=\"font-size: smaller;\">smaller text</span></p>"
+    },
+    {
+      "name": "relative-larger",
+      "kind": "relative",
+      "input": "[[size larger]]larger text[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:larger;\">larger text</span>",
+      "ftmlHtml": "<p><span style=\"font-size: larger;\">larger text</span></p>"
+    },
+    {
+      "name": "relative-80-percent",
+      "kind": "relative",
+      "input": "[[size 80%]]80% of current size[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:80%;\">80% of current size</span>",
+      "ftmlHtml": "<p><span style=\"font-size: 80%;\">80% of current size</span></p>"
+    },
+    {
+      "name": "relative-100-percent",
+      "kind": "relative",
+      "input": "[[size 100%]]100% of current size[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:100%;\">100% of current size</span>",
+      "ftmlHtml": "<p><span style=\"font-size: 100%;\">100% of current size</span></p>"
+    },
+    {
+      "name": "relative-150-percent",
+      "kind": "relative",
+      "input": "[[size 150%]]150% of current size[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:150%;\">150% of current size</span>",
+      "ftmlHtml": "<p><span style=\"font-size: 150%;\">150% of current size</span></p>"
+    },
+    {
+      "name": "relative-0.8-em",
+      "kind": "relative",
+      "input": "[[size 0.8em]]80% of current size[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:0.8em;\">80% of current size</span>",
+      "ftmlHtml": "<p><span style=\"font-size: 0.8em;\">80% of current size</span></p>"
+    },
+    {
+      "name": "relative-1-em",
+      "kind": "relative",
+      "input": "[[size 1em]]100% of current size[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:1em;\">100% of current size</span>",
+      "ftmlHtml": "<p><span style=\"font-size: 1em;\">100% of current size</span></p>"
+    },
+    {
+      "name": "relative-1.5-em",
+      "kind": "relative",
+      "input": "[[size 1.5em]]150% of current size[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:1.5em;\">150% of current size</span>",
+      "ftmlHtml": "<p><span style=\"font-size: 1.5em;\">150% of current size</span></p>"
+    },
+    {
+      "name": "absolute-xx-small",
+      "kind": "absolute",
+      "input": "[[size xx-small]]xx-small text[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:xx-small;\">xx-small text</span>",
+      "ftmlHtml": "<p><span style=\"font-size: xx-small;\">xx-small text</span></p>"
+    },
+    {
+      "name": "absolute-x-small",
+      "kind": "absolute",
+      "input": "[[size x-small]]x-small text[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:x-small;\">x-small text</span>",
+      "ftmlHtml": "<p><span style=\"font-size: x-small;\">x-small text</span></p>"
+    },
+    {
+      "name": "absolute-small",
+      "kind": "absolute",
+      "input": "[[size small]]small text[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:small;\">small text</span>",
+      "ftmlHtml": "<p><span style=\"font-size: small;\">small text</span></p>"
+    },
+    {
+      "name": "absolute-large",
+      "kind": "absolute",
+      "input": "[[size large]]large text[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:large;\">large text</span>",
+      "ftmlHtml": "<p><span style=\"font-size: large;\">large text</span></p>"
+    },
+    {
+      "name": "absolute-x-large",
+      "kind": "absolute",
+      "input": "[[size x-large]]x-large text[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:x-large;\">x-large text</span>",
+      "ftmlHtml": "<p><span style=\"font-size: x-large;\">x-large text</span></p>"
+    },
+    {
+      "name": "absolute-xx-large",
+      "kind": "absolute",
+      "input": "[[size xx-large]]xx-large text[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:xx-large;\">xx-large text</span>",
+      "ftmlHtml": "<p><span style=\"font-size: xx-large;\">xx-large text</span></p>"
+    },
+    {
+      "name": "absolute-7-pixels",
+      "kind": "absolute",
+      "input": "[[size 7px]]text size 7 pixels[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:7px;\">text size 7 pixels</span>",
+      "ftmlHtml": "<p><span style=\"font-size: 7px;\">text size 7 pixels</span></p>"
+    },
+    {
+      "name": "absolute-18.75-pixels",
+      "kind": "absolute",
+      "input": "[[size 18.75px]]text size 18.75 pixels[[/size]]",
+      "wikidotHtml": "<span style=\"font-size:18.75px;\">text size 18.75 pixels</span>",
+      "ftmlHtml": "<p><span style=\"font-size: 18.75px;\">text size 18.75 pixels</span></p>"
+    }
+  ]
+}

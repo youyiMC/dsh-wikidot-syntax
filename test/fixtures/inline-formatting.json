@@ -1,0 +1,113 @@
+{
+  "source": "https://www.wikidot.com/doc-wiki-syntax:inline-formatting",
+  "checkedAt": "2026-12-22",
+  "tableExamples": [
+    {
+      "name": "italics",
+      "input": "//italic text//",
+      "wikidotHtml": "<em>italic text</em>",
+      "ftmlHtml": "<p><em>italic text</em></p>",
+      "delta": "ftml adds the paragraph wrapper"
+    },
+    {
+      "name": "bold",
+      "input": "**bold text**",
+      "wikidotHtml": "<strong>bold text</strong>",
+      "ftmlHtml": "<p><strong>bold text</strong></p>",
+      "delta": "ftml adds the paragraph wrapper"
+    },
+    {
+      "name": "italics-and-bold",
+      "input": "//**italic and bold**//",
+      "wikidotHtml": "<em><strong>italic and bold</strong></em>",
+      "ftmlHtml": "<p><em><strong>italic and bold</strong></em></p>",
+      "delta": "ftml adds the paragraph wrapper"
+    },
+    {
+      "name": "underline",
+      "input": "__underline text__",
+      "wikidotHtml": "<span style=\"text-decoration: underline;\">underline text</span>",
+      "ftmlHtml": "<p><u>underline text</u></p>",
+      "delta": "equivalent semantics; ftml emits <u> instead of a styled span"
+    },
+    {
+      "name": "strikethrough",
+      "input": "--strikethrough text--",
+      "wikidotHtml": "<span style=\"text-decoration: line-through;\">strikethrough text</span>",
+      "ftmlHtml": "<p><s>strikethrough text</s></p>",
+      "delta": "equivalent semantics; ftml emits <s> instead of a styled span"
+    },
+    {
+      "name": "monospace",
+      "input": "{{teletype (monospaced) text}}",
+      "wikidotHtml": "<tt>teletype (monospaced) text</tt>",
+      "ftmlHtml": "<p><code class=\"wj-monospace\">teletype (monospaced) text</code></p>",
+      "delta": "equivalent semantics; ftml emits code.wj-monospace instead of tt"
+    },
+    {
+      "name": "superscript",
+      "input": "normal^^superscript^^",
+      "wikidotHtml": "normal<sup>superscript</sup>",
+      "ftmlHtml": "<p>normal<sup>superscript</sup></p>",
+      "delta": "ftml adds the paragraph wrapper"
+    },
+    {
+      "name": "subscript",
+      "input": "normal,,subscript,,",
+      "wikidotHtml": "normal<sub>subscript</sub>",
+      "ftmlHtml": "<p>normal<sub>subscript</sub></p>",
+      "delta": "ftml adds the paragraph wrapper"
+    },
+    {
+      "name": "comment",
+      "input": "[!-- invisible comment --]",
+      "wikidotHtml": "",
+      "ftmlHtml": "",
+      "delta": "same result"
+    },
+    {
+      "name": "styled-span-with-nested-italics",
+      "input": "[[span style=\"color:red\"]]custom //span// element[[/span]]",
+      "wikidotHtml": "<span style=\"color:red\">custom <em>span</em> element</span>",
+      "ftmlHtml": "<p><span style=\"color:red\">custom <em>span</em> element</span></p>",
+      "delta": "ftml adds the paragraph wrapper"
+    },
+    {
+      "name": "predefined-color",
+      "input": "##blue|predefined##",
+      "wikidotHtml": "<span style=\"color: blue\">predefined</span>",
+      "ftmlHtml": "<p><span style=\"color: blue;\">predefined</span></p>",
+      "delta": "same color; ftml adds the paragraph wrapper and trailing semicolon"
+    },
+    {
+      "name": "custom-color",
+      "input": "##44FF88|custom-code##",
+      "wikidotHtml": "<span style=\"color: #229966\">custom-code</span>",
+      "ftmlHtml": "<p><span style=\"color: #44FF88;\">custom-code</span></p>",
+      "delta": "ftml preserves source color #44FF88; the official preview renders #229966"
+    }
+  ],
+  "proseExamples": [
+    {
+      "name": "span-underscore-trims-outer-breaks",
+      "input": "[[span_ ]]\nparagraph\n\nin span\n[[/span]]",
+      "wikidotHtml": null,
+      "ftmlHtml": "<p><span>paragraph<br>in span</span></p>",
+      "delta": "verified; outer line breaks are removed while the single inner break remains"
+    },
+    {
+      "name": "span-id-gets-prefix",
+      "input": "[[span id=\"mySpan\"]]My span element[[/span]]",
+      "wikidotHtml": "<span id=\"u-mySpan\">My span element</span>",
+      "ftmlHtml": "<p><span id=\"u-mySpan\">My span element</span></p>",
+      "delta": "ftml adds the paragraph wrapper"
+    },
+    {
+      "name": "span-id-already-prefixed",
+      "input": "[[span id=\"u-mySpan\"]]My span element[[/span]]",
+      "wikidotHtml": "<span id=\"u-mySpan\">My span element</span>",
+      "ftmlHtml": "<p><span id=\"u-mySpan\">My span element</span></p>",
+      "delta": "ftml adds the paragraph wrapper and does not double-prefix"
+    }
+  ]
+}

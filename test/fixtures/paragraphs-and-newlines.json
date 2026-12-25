@@ -1,0 +1,20 @@
+{
+  "source": "https://www.wikidot.com/doc-wiki-syntax:paragraphs-and-newline",
+  "checkedAt": "2026-12-22",
+  "examples": [
+    {
+      "name": "paragraphs-and-single-newlines",
+      "input": "First paragraph. Lorem ipsum dolor sit amet, consectetuer adipiscing elit.\n\nSecond paragraph. Aenean a libero. Vestibulum adipiscing, felis ac faucibus imperdiet, erat lacus accumsan neque, vitae nonummy lorem pede ac elit.\nJust a new line.\nAnother new line.",
+      "wikidotHtml": "<p>First paragraph. Lorem ipsum dolor sit amet, consectetuer adipiscing elit.</p><p>Second paragraph. Aenean a libero. Vestibulum adipiscing, felis ac faucibus imperdiet, erat lacus accumsan neque, vitae nonummy lorem pede ac elit.<br />Just a new line.<br />Another new line.</p>",
+      "ftmlHtml": "<p>First paragraph. Lorem ipsum dolor sit amet, consectetuer adipiscing elit.</p><p>Second paragraph. Aenean a libero. Vestibulum adipiscing, felis ac faucibus imperdiet, erat lacus accumsan neque, vitae nonummy lorem pede ac elit.<br>Just a new line.<br>Another new line.</p>",
+      "delta": "same paragraph and break structure; ftml emits HTML5 <br> instead of <br />"
+    },
+    {
+      "name": "five-forced-line-breaks",
+      "input": "With special Line-Break: _\n _\n _\n _\n _\nLast line after 5 x special line-Break",
+      "wikidotHtml": "<p>With special Line-Break:<br /><br /><br /><br /><br />Last line after 5 x special line-Break</p>",
+      "ftmlHtml": "<p>With special Line-Break:<br><br><br><br><br>Last line after 5 x special line-Break</p>",
+      "delta": "same single paragraph and five breaks; ftml emits <br> instead of <br />"
+    }
+  ]
+}

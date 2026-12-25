@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Wikidot syntax",
+    "description": "AI-facing Wikidot syntax toolkit: wikidot_render parses and renders wikitext with warnings, conformance findings and optional AST; wikidot_syntax_reference returns verified authoring rules for 36 chapters; wikidot_quick_rules gives a six-rule preflight checklist. Use it to read, translate or rewrite Wikidot source pasted into chat or supplied as text. It does not edit web pages, fetch site data, or change writing style."
+  }
+}

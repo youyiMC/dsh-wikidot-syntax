@@ -1,0 +1,18 @@
+{
+  "source": "https://www.wikidot.com/doc-wiki-syntax:literal-text",
+  "checkedAt": "2026-12-22",
+  "examples": [
+    {
+      "name": "parsed-inline-formatting",
+      "input": "This //text// gets **parsed**.",
+      "wikidotHtml": "<p>This <em>text</em> gets <strong>parsed</strong>.</p>",
+      "ftmlHtml": "<p>This <em>text</em> gets <strong>parsed</strong>.</p>"
+    },
+    {
+      "name": "raw-text-via-double-at",
+      "input": "@@This //text// does not get **parsed**.@@",
+      "wikidotHtml": "<p><span style=\"white-space: pre-wrap;\">This //text// does not get **parsed**.</span></p>",
+      "ftmlHtml": "<p><span style=\"white-space: pre-wrap;\">This //text// does not get **parsed**.</span></p>"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Wikidot 语法",
+    "description": "面向 AI 的 Wikidot 语法工具集：wikidot_render 解析并渲染 Wikidot 文本，返回警告、官方文档一致性提示和可选 AST；wikidot_syntax_reference 提供 36 个章节的已核对写法规则；wikidot_quick_rules 返回六条高频预检规则。用于阅读、翻译或改写聊天中粘贴或 txt 提供的 Wikidot 源码；不操作网页、不抓取站点数据、不改写文风。"
+  }
+}

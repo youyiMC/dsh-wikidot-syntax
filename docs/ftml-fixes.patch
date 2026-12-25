@@ -1,0 +1,3485 @@
+diff --git a/src/parsing/lexer.pest b/src/parsing/lexer.pest
+index ee75d2fe..4ed70bdc 100644
+--- a/src/parsing/lexer.pest
++++ b/src/parsing/lexer.pest
+@@ -122,11 +122,12 @@ token = _{
+ identifier = @{ (ASCII_ALPHANUMERIC | ASCII_DIGIT)+ }
+ 
+ email = @{
+-    (!(" " | "\t" | "@" | NEWLINE) ~ ANY)+ ~
++    !"[" ~
++    (!(" " | "\t" | "@" | NEWLINE | "[" | "]") ~ ANY)+ ~
+     "@" ~
+-    (!(" " | "\t" | "." | NEWLINE) ~ ANY)+ ~
++    (!(" " | "\t" | "." | NEWLINE | "[" | "]") ~ ANY)+ ~
+     "." ~
+-    (!(" " | "\t" | NEWLINE) ~ ANY)+
++    (!(" " | "\t" | NEWLINE | "[" | "]") ~ ANY)+
+ }
+ 
+ url = @{
+@@ -166,7 +167,7 @@ right_parens = @{ "))" }
+ clear_float = @{ "~"{3,} }
+ clear_float_left = @{ "~"{3,} ~ "<" }
+ clear_float_right = @{ "~"{3,} ~ ">" }
+-triple_dash = @{ "-"{3,} }
++triple_dash = @{ "-"{4,} }
+ double_dash = @{ "-"{2} }
+ double_tilde = @{ "~"{2} }
+ left_double_angle = @{ "<<" }
+diff --git a/src/parsing/rule/impls/block/blocks/button.rs b/src/parsing/rule/impls/block/blocks/button.rs
+new file mode 100644
+index 00000000..23895699
+--- /dev/null
++++ b/src/parsing/rule/impls/block/blocks/button.rs
+@@ -0,0 +1,270 @@
++/*
++ * parsing/rule/impls/block/blocks/button.rs
++ *
++ * ftml - Library to parse Wikidot text
++ * Copyright (C) 2019-2026 Wikijump Team
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU Affero General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ */
++
++use super::prelude::*;
++use crate::tree::{AttributeMap, Container, ContainerType};
++use std::borrow::Cow;
++use std::collections::BTreeMap;
++
++pub const BLOCK_BUTTON: BlockRule = BlockRule {
++    name: "block-button",
++    accepts_names: &["button"],
++    accepts_star: false,
++    accepts_score: false,
++    accepts_newlines: false,
++    parse_fn,
++};
++
++struct ButtonType {
++    name: &'static str,
++    text: &'static str,
++    handler: &'static str,
++}
++
++const BUTTON_TYPES: &[ButtonType] = &[
++    ButtonType { name: "edit", text: "edit", handler: "editClick" },
++    ButtonType { name: "edit-append", text: "append", handler: "append" },
++    ButtonType { name: "edit-sections", text: "edit sections", handler: "toggleEditSections" },
++    ButtonType { name: "history", text: "history", handler: "historyClick" },
++    ButtonType { name: "print", text: "print", handler: "printClick" },
++    ButtonType { name: "files", text: "files", handler: "filesClick" },
++    ButtonType { name: "tags", text: "tags", handler: "editTags" },
++    ButtonType { name: "source", text: "view source", handler: "viewSourceClick" },
++    ButtonType { name: "backlinks", text: "backlinks", handler: "backlinksClick" },
++    ButtonType { name: "talk", text: "talk", handler: "window.location.href='/talk:'+WIKIREQUEST.info.pageUnixName" },
++    ButtonType { name: "delete", text: "delete", handler: "deletePage" },
++    ButtonType { name: "rename", text: "rename", handler: "renamePage" },
++    ButtonType { name: "site-tools", text: "site tools", handler: "siteTools" },
++    ButtonType { name: "edit-meta", text: "edit meta", handler: "editMetaClick" },
++    ButtonType { name: "watchers", text: "watchers", handler: "watchersClick" },
++    ButtonType { name: "parent", text: "parent", handler: "parentClick" },
++    ButtonType { name: "lock-page", text: "lock page", handler: "blockClick" },
++];
++
++fn parse_fn<'r, 't>(
++    parser: &mut Parser<'r, 't>,
++    name: &'t str,
++    flag_star: bool,
++    flag_score: bool,
++    in_head: bool,
++) -> ParseResult<'r, 't, Elements<'t>> {
++    debug!("Parsing standalone button block (in-head {in_head})");
++    assert!(!flag_star, "Button doesn't allow star flag");
++    assert!(!flag_score, "Button doesn't allow score flag");
++    assert_block_name(&BLOCK_BUTTON, name);
++
++    let header = parser.get_head_value(&BLOCK_BUTTON, in_head, |parser, value| match value {
++        Some(value) => Ok(value),
++        None => Err(parser.make_err(ParseErrorKind::BlockMissingArguments)),
++    })?;
++    let mut tokens = split_tokens(header.trim());
++    if tokens.is_empty() {
++        return Err(parser.make_err(ParseErrorKind::BlockMissingArguments));
++    }
++    let type_name = tokens.remove(0);
++    if type_name.eq_ignore_ascii_case("set-tags") {
++        let mut alterations = Vec::new();
++        let mut text = None;
++        let mut class = String::new();
++        let mut style = None;
++        let mut progress_text = None;
++        let mut success_text = None;
++        for token in tokens {
++            if let Some((key, value)) = token.split_once('=') {
++                match key.to_ascii_lowercase().replace('-', "_").as_str() {
++                    "text" => text = Some(value.to_owned()),
++                    "class" => class = value.to_owned(),
++                    "style" => style = Some(value.to_owned()),
++                    "progress_text" => progress_text = Some(value.to_owned()),
++                    "success_text" => success_text = Some(value.to_owned()),
++                    _ => {}
++                }
++                continue;
++            }
++            let valid_tag = token
++                .chars()
++                .nth(1)
++                .is_some_and(|first| first.is_alphanumeric() || matches!(first, '_' | '*'));
++            let valid_chars = token.chars().skip(1).all(|ch| {
++                ch.is_alphanumeric() || matches!(ch, '_' | '-' | ':' | '.' | '*')
++            });
++            let starts_with_sign = token.starts_with('+') || token.starts_with('-');
++            if !starts_with_sign || !valid_tag || !valid_chars {
++                return Err(parser.make_err(ParseErrorKind::BlockMalformedArguments));
++            }
++            alterations.push(token);
++        }
++        if alterations.is_empty() {
++            return Err(parser.make_err(ParseErrorKind::BlockMissingArguments));
++        }
++        let Some(text) = text else {
++            return Err(parser.make_err(ParseErrorKind::BlockMissingArguments));
++        };
++        let class = if class.is_empty() {
++            "wiki-standalone-button".to_owned()
++        } else {
++            format!("wiki-standalone-button {class}")
++        };
++        let onclick = format!(
++            "WIKIDOT.page.listeners.updateTagsByButton(event, '{}')",
++            alterations.join(" "),
++        );
++        let mut attributes: BTreeMap<Cow<'t, str>, Cow<'t, str>> = BTreeMap::new();
++        attributes.insert(Cow::Borrowed("class"), Cow::Owned(class));
++        attributes.insert(Cow::Borrowed("href"), Cow::Borrowed("javascript:;"));
++        attributes.insert(Cow::Borrowed("onclick"), Cow::Owned(onclick));
++        if let Some(style) = style {
++            attributes.insert(Cow::Borrowed("style"), Cow::Owned(style));
++        }
++        if let Some(progress_text) = progress_text {
++            attributes.insert(Cow::Borrowed("data-progress-text"), Cow::Owned(progress_text));
++        }
++        if let Some(success_text) = success_text {
++            attributes.insert(Cow::Borrowed("data-success-text"), Cow::Owned(success_text));
++        }
++        let element = Element::Container(Container::new(
++            ContainerType::Anchor,
++            vec![Element::Text(Cow::Owned(text))],
++            AttributeMap::from(attributes),
++        ));
++        return ok!(element);
++    }
++    let Some(button) = BUTTON_TYPES.iter().find(|button| button.name.eq_ignore_ascii_case(&type_name)) else {
++        return Err(parser.make_err(ParseErrorKind::BlockMalformedArguments));
++    };
++
++    let mut text = button.text.to_owned();
++    let mut class = String::new();
++    let mut style = None;
++    for token in tokens {
++        let Some((key, value)) = token.split_once('=') else {
++            continue;
++        };
++        match key.to_ascii_lowercase().as_str() {
++            "text" => text = value.to_owned(),
++            "class" => class = value.to_owned(),
++            "style" => style = Some(value.to_owned()),
++            _ => {}
++        }
++    }
++
++    let class = if class.is_empty() {
++        "wiki-standalone-button".to_owned()
++    } else {
++        format!("wiki-standalone-button {class}")
++    };
++    let onclick = if button.name == "talk" {
++        button.handler.to_owned()
++    } else {
++        format!("WIKIDOT.page.listeners.{}(event)", button.handler)
++    };
++    let mut attributes: BTreeMap<Cow<'t, str>, Cow<'t, str>> = BTreeMap::new();
++    attributes.insert(Cow::Borrowed("class"), Cow::Owned(class));
++    attributes.insert(Cow::Borrowed("href"), Cow::Borrowed("javascript:;"));
++    attributes.insert(Cow::Borrowed("onclick"), Cow::Owned(onclick));
++    if let Some(style) = style {
++        attributes.insert(Cow::Borrowed("style"), Cow::Owned(style));
++    }
++
++    let element = Element::Container(Container::new(
++        ContainerType::Anchor,
++        vec![Element::Text(Cow::Owned(text))],
++        AttributeMap::from(attributes),
++    ));
++    ok!(element)
++}
++
++/// Split options while keeping quoted attribute values such as `alt="a b"`
++/// or `style="color: red; background: url(...)"` as one token.
++fn split_tokens(input: &str) -> Vec<String> {
++    let mut tokens = Vec::new();
++    let mut current = String::new();
++    let mut in_quotes = false;
++    let mut chars = input.chars().peekable();
++    while let Some(ch) = chars.next() {
++        match ch {
++            '"' => in_quotes = !in_quotes,
++            '\\' if in_quotes => {
++                if let Some(escaped) = chars.next() {
++                    current.push(escaped);
++                } else {
++                    current.push('\\');
++                }
++            }
++            ch if ch.is_whitespace() && !in_quotes => {
++                if !current.is_empty() {
++                    tokens.push(std::mem::take(&mut current));
++                }
++            }
++            ch => current.push(ch),
++        }
++    }
++    if !current.is_empty() {
++        tokens.push(current);
++    }
++    tokens
++}
++
++#[test]
++fn button_block_renders_documented_types_attributes_and_handlers() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::render::{Render, html::HtmlRender};
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let render = |input: &str| -> (String, Vec<ParseError>) {
++        let mut text = input.to_string();
++        crate::preprocess(&mut text);
++        let tokens = crate::tokenize(&text);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++        (HtmlRender.render(&tree, &page_info, &settings).body, errors)
++    };
++
++    let (source, errors) = render("[[button source text=\"View source\" class=\"btn\" style=\"color: #444\"]]");
++    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++    assert!(source.contains("<a class=\"wiki-standalone-button btn\" href=\"javascript:;\" onclick=\"WIKIDOT.page.listeners.viewSourceClick(event)\" style=\"color: #444\">View source</a>"), "{source}");
++
++    let (mapping, mapping_errors) = render("[[button edit]] [[button edit-append]] [[button edit-sections]] [[button history]] [[button print]] [[button files]] [[button tags]] [[button source]] [[button backlinks]] [[button talk]] [[button delete]] [[button rename]] [[button site-tools]] [[button edit-meta]] [[button watchers]] [[button parent]] [[button lock-page]]");
++    assert!(mapping_errors.is_empty(), "unexpected errors: {mapping_errors:?}");
++    assert!(mapping.contains("WIKIDOT.page.listeners.editClick(event)\">edit</a>"), "{mapping}");
++    assert!(mapping.contains("WIKIDOT.page.listeners.append(event)\">append</a>"), "{mapping}");
++    assert!(mapping.contains("WIKIDOT.page.listeners.toggleEditSections(event)\">edit sections</a>"), "{mapping}");
++    assert!(mapping.contains("window.location.href=&#39;/talk:&#39;+WIKIREQUEST.info.pageUnixName\">talk</a>"), "{mapping}");
++    assert!(mapping.contains("WIKIDOT.page.listeners.blockClick(event)\">lock page</a>"), "{mapping}");
++    assert!(mapping.contains("WIKIDOT.page.listeners.viewSourceClick(event)\">view source</a>"), "{mapping}");
++
++    let (tag, tag_errors) = render("[[button set-tags +favorite +_book -_movie text=\"Change tags\" class=\"btn\" progress_text=\"Saving\" success_text=\"Done\"]]");
++    assert!(tag_errors.is_empty(), "unexpected errors: {tag_errors:?}");
++    assert!(tag.contains("<a class=\"wiki-standalone-button btn\" data-progress-text=\"Saving\" data-success-text=\"Done\" href=\"javascript:;\" onclick=\"WIKIDOT.page.listeners.updateTagsByButton(event, &#39;+favorite +_book -_movie&#39;)\">Change tags</a>"), "{tag}");
++
++    let (wildcard, wildcard_errors) = render("[[button set-tags -* -_* +favorite text=\"Update\"]]");
++    assert!(wildcard_errors.is_empty(), "unexpected errors: {wildcard_errors:?}");
++    assert!(wildcard.contains("updateTagsByButton(event, &#39;-* -_* +favorite&#39;)"), "{wildcard}");
++
++    let (tag_missing_text, tag_missing_errors) = render("[[button set-tags +tag1]]");
++    assert!(tag_missing_text.contains("[[button set-tags +tag1]]"));
++    assert!(tag_missing_errors.iter().any(|error| error.kind() == ParseErrorKind::BlockMissingArguments));
++
++    let (tag_bad, tag_bad_errors) = render("[[button set-tags tag1 text=\"x\"]]");
++    assert!(tag_bad.contains("[[button set-tags tag1 text="));
++    assert!(tag_bad_errors.iter().any(|error| error.kind() == ParseErrorKind::BlockMalformedArguments));
++
++    let (missing, missing_errors) = render("[[button]]");
++    assert!(missing.contains("[[button]]"));
++    assert!(missing_errors.iter().any(|error| error.kind() == ParseErrorKind::BlockMissingArguments));
++
++    let (unknown, unknown_errors) = render("[[button madeup]]");
++    assert!(unknown.contains("[[button madeup]]"));
++    assert!(unknown_errors.iter().any(|error| error.kind() == ParseErrorKind::BlockMalformedArguments));
++}
+diff --git a/src/parsing/rule/impls/block/blocks/code.rs b/src/parsing/rule/impls/block/blocks/code.rs
+index 47bad8eb..96bbbb7e 100644
+--- a/src/parsing/rule/impls/block/blocks/code.rs
++++ b/src/parsing/rule/impls/block/blocks/code.rs
+@@ -22,6 +22,11 @@ use super::prelude::*;
+ use crate::tree::CodeBlock;
+ use wikidot_normalize::normalize;
+ 
++const OFFICIAL_CODE_TYPES: &[&str] = &[
++    "php", "html", "cpp", "css", "diff", "dtd", "java", "javascript", "perl", "python",
++    "ruby", "xml",
++];
++
+ pub const BLOCK_CODE: BlockRule = BlockRule {
+     name: "block-code",
+     accepts_names: &["code"],
+@@ -44,6 +49,9 @@ fn parse_fn<'r, 't>(
+     assert_block_name(&BLOCK_CODE, name);
+ 
+     let mut arguments = parser.get_head_map(&BLOCK_CODE, in_head)?;
++    if !parser.start_of_line() {
++        return Err(parser.make_err(ParseErrorKind::NotSupportedInline));
++    }
+ 
+     let mut language = arguments.get("type");
+     if let Some(ref mut language) = language {
+@@ -56,6 +64,13 @@ fn parse_fn<'r, 't>(
+     }
+ 
+     let code = parser.get_body_text(&BLOCK_CODE)?;
++    let mut errors = Vec::new();
++    if let Some(ref language) = language {
++        if !OFFICIAL_CODE_TYPES.contains(&language.as_ref()) {
++            warn!("Code block uses an undocumented language type: {language}");
++            errors.push(parser.make_err(ParseErrorKind::BlockMalformedArguments));
++        }
++    }
+     let code_block = CodeBlock {
+         contents: cow!(code),
+         language,
+@@ -67,5 +82,69 @@ fn parse_fn<'r, 't>(
+     // be Cow::Owned.
+     let element = Element::Code(code_block.clone());
+     parser.push_code_block(code_block);
+-    ok!(element)
++    ok!(element, errors)
++}
++
++#[test]
++fn code_unknown_type_warns_but_preserves_the_code_block() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    fn parse_summary(input: &str) -> (bool, Vec<ParseErrorKind>) {
++        let page_info = PageInfo::dummy();
++        let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++        let mut input = input.to_owned();
++        crate::preprocess(&mut input);
++        let tokens = crate::tokenize(&input);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++        let has_code = matches!(tree.elements.first(), Some(Element::Code(_)));
++        let block_warnings = errors
++            .iter()
++            .filter(|error| error.rule() == "block-code")
++            .map(ParseError::kind)
++            .collect();
++        (has_code, block_warnings)
++    }
++
++    let (has_code, warnings) = parse_summary("[[code type=\"rust\"]]\nfn main() {}\n[[/code]]");
++    assert!(has_code, "unknown type should still render the code block");
++    assert_eq!(warnings, vec![ParseErrorKind::BlockMalformedArguments]);
++
++    for language in OFFICIAL_CODE_TYPES {
++        let input = format!("[[code type=\"{language}\"]]\nx\n[[/code]]");
++        let (_, warnings) = parse_summary(&input);
++        assert!(warnings.is_empty(), "unexpected warning for {language}: {warnings:?}");
++    }
++
++    let (_, warnings) = parse_summary("[[code type=\"CSS\"]]\nx\n[[/code]]");
++    assert!(warnings.is_empty(), "case-insensitive type should be accepted: {warnings:?}");
++}
++
++#[test]
++fn code_blocks_require_own_line_and_render_wikidot_legacy_markup() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::render::{Render, html::HtmlRender};
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let render = |input: &str| -> (String, Vec<ParseError>) {
++        let mut text = input.to_owned();
++        crate::preprocess(&mut text);
++        let tokens = crate::tokenize(&text);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++        (HtmlRender.render(&tree, &page_info, &settings).body, errors)
++    };
++
++    let (html, errors) = render("[[code type=\"python\"]]\nprint(1 < 2)\n[[/code]]");
++    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++    assert!(html.contains("<div class=\"code\"><pre><code>print(1 &lt; 2)</code></pre></div>"), "{html}");
++    assert!(!html.contains("wj-code"), "{html}");
++
++    let (inline, inline_errors) = render("before [[code]]x[[/code]] after");
++    assert!(inline.contains("[[code]]x[[/code]]"), "{inline}");
++    assert!(!inline.contains("<div class=\"code\">"), "{inline}");
++    assert!(inline_errors.iter().any(|error| error.kind() == ParseErrorKind::NotSupportedInline));
+ }
+diff --git a/src/parsing/rule/impls/block/blocks/embed.rs b/src/parsing/rule/impls/block/blocks/embed.rs
+index 3b93d605..ed917104 100644
+--- a/src/parsing/rule/impls/block/blocks/embed.rs
++++ b/src/parsing/rule/impls/block/blocks/embed.rs
+@@ -28,7 +28,7 @@ type EmbedBuilderFn = for<'p, 't> fn(
+ 
+ pub const BLOCK_EMBED: BlockRule = BlockRule {
+     name: "block-embed",
+-    accepts_names: &["embed"],
++    accepts_names: &["embed", "embedvideo", "embedaudio"],
+     accepts_star: false,
+     accepts_score: false,
+     accepts_newlines: true,
+@@ -47,6 +47,28 @@ fn parse_fn<'r, 't>(
+     assert!(!flag_score, "Embed doesn't allow star flag");
+     assert_block_name(&BLOCK_EMBED, name);
+ 
++    // Official raw embed syntax: `[[embed]] ... [[/embed]]`.
++    // It is distinct from the undocumented provider shortcuts
++    // `[[embed youtube video="..."]]` / `[[embed vimeo video="..."]]`.
++    // The raw body is preserved as HTML content (the host integration decides
++    // how to execute it; the default HTML renderer still uses its placeholder).
++    let raw_media = name.eq_ignore_ascii_case("embedvideo")
++        || name.eq_ignore_ascii_case("embedaudio");
++    if !in_head || raw_media {
++        let arguments = if in_head {
++            parser.get_head_map(&BLOCK_EMBED, in_head)?
++        } else {
++            Arguments::new()
++        };
++        let html = parser.get_body_text(&BLOCK_EMBED)?;
++        let element = Element::Html {
++            contents: cow!(html),
++            attributes: arguments.to_attribute_map(parser.settings()),
++        };
++        parser.push_html_block(cow!(html));
++        return ok!(element);
++    }
++
+     let (name, mut arguments) = parser.get_head_name_map(&BLOCK_EMBED, in_head)?;
+     let embed = build_embed(parser, name, &mut arguments)?;
+ 
+@@ -102,3 +124,55 @@ fn embed_builder_types() {
+     let _: EmbedBuilderFn = build_youtube;
+     let _: EmbedBuilderFn = build_vimeo;
+ }
++
++#[test]
++fn raw_embed_block_parses_into_html_element() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::settings::{WikitextMode, WikitextSettings};
++    use crate::tree::Element;
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let source = "[[embed]]\n<script type=\"text/javascript\" src=\"https://example.com/widget.js\"></script>\n[[/embed]]";
++    let mut input = source.to_string();
++    crate::preprocess(&mut input);
++    let tokens = crate::tokenize(&input);
++    let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++    let Element::Html { contents, .. } = &tree.elements[0] else {
++        panic!("expected HTML element, got {:?}", tree.elements[0]);
++    };
++    assert!(contents.contains("<script type=\"text/javascript\""));
++    assert!(contents.contains("https://example.com/widget.js"));
++
++    for (name, source) in [
++        (
++            "embedvideo",
++            "[[embedvideo]]\n<embed type=\"application/x-shockwave-flash\" src=\"https://example.com/video.swf\"></embed>\n[[/embedvideo]]",
++        ),
++        (
++            "embedaudio",
++            "[[embedaudio]]\n<embed type=\"application/x-shockwave-flash\" src=\"https://example.com/audio.swf\"></embed>\n[[/embedaudio]]",
++        ),
++    ] {
++        let mut input = source.to_string();
++        crate::preprocess(&mut input);
++        let tokens = crate::tokenize(&input);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++        assert!(errors.is_empty(), "unexpected errors for {name}: {errors:?}");
++        let Element::Html { contents, .. } = &tree.elements[0] else {
++            panic!("expected HTML element for {name}, got {:?}", tree.elements[0]);
++        };
++        assert!(contents.contains("<embed type=\"application/x-shockwave-flash\""));
++    }
++
++    // The undocumented provider shortcut still takes its original path.
++    let source = "[[embed youtube video=\"dQw4w9WgXcQ\"]]";
++    let mut input = source.to_string();
++    crate::preprocess(&mut input);
++    let tokens = crate::tokenize(&input);
++    let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++    assert!(matches!(tree.elements[0], Element::Embed(_)));
++}
+diff --git a/src/parsing/rule/impls/block/blocks/file.rs b/src/parsing/rule/impls/block/blocks/file.rs
+new file mode 100644
+index 00000000..fb0aea53
+--- /dev/null
++++ b/src/parsing/rule/impls/block/blocks/file.rs
+@@ -0,0 +1,119 @@
++/*
++ * parsing/rule/impls/block/blocks/file.rs
++ *
++ * ftml - Library to parse Wikidot text
++ * Copyright (C) 2019-2026 Wikijump Team
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU Affero General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ */
++
++use super::prelude::*;
++use crate::tree::{FileSource, LinkLabel, LinkLocation, LinkType};
++use std::borrow::Cow;
++
++pub const BLOCK_FILE: BlockRule = BlockRule {
++    name: "block-file",
++    accepts_names: &["file"],
++    accepts_star: false,
++    accepts_score: false,
++    accepts_newlines: false,
++    parse_fn,
++};
++
++fn parse_fn<'r, 't>(
++    parser: &mut Parser<'r, 't>,
++    name: &'t str,
++    flag_star: bool,
++    flag_score: bool,
++    in_head: bool,
++) -> ParseResult<'r, 't, Elements<'t>> {
++    debug!("Parsing file link block (name '{name}', in-head {in_head})");
++    assert!(!flag_star, "File doesn't allow star flag");
++    assert!(!flag_score, "File doesn't allow score flag");
++    assert_block_name(&BLOCK_FILE, name);
++
++    let header = parser.get_head_value(&BLOCK_FILE, in_head, |parser, value| match value {
++        Some(value) => Ok(value),
++        None => Err(parser.make_err(ParseErrorKind::BlockMissingArguments)),
++    })?;
++
++    let (source, label) = match header.split_once('|') {
++        Some((source, label)) => (source.trim(), Some(label.trim())),
++        None => (header.trim(), None),
++    };
++    if source.is_empty() {
++        return Err(parser.make_err(ParseErrorKind::BlockMalformedArguments));
++    }
++
++    let parsed_source = FileSource::parse(source)
++        .ok_or_else(|| parser.make_err(ParseErrorKind::BlockMalformedArguments))?;
++    let url = attachment_url(parser, &parsed_source)
++        .ok_or_else(|| parser.make_err(ParseErrorKind::BlockMalformedArguments))?;
++    let filename = source.rsplit('/').next().unwrap_or(source);
++    let label = match label {
++        Some(label) if !label.is_empty() => label.to_string(),
++        _ => filename.to_string(),
++    };
++
++    let element = Element::Link {
++        ltype: LinkType::Direct,
++        link: LinkLocation::Url(Cow::Owned(url)),
++        label: LinkLabel::Text(Cow::Owned(label)),
++        target: None,
++    };
++
++    ok!(element)
++}
++
++fn attachment_url<'t>(parser: &Parser<'_, 't>, source: &FileSource<'t>) -> Option<String> {
++    if let FileSource::Url(url) = source {
++        return Some(url.to_string());
++    }
++    if !parser.settings().allow_local_paths {
++        return None;
++    }
++
++    let info = parser.page_info();
++    let (site, page, file): (&str, &str, &str) = match source {
++        FileSource::Url(_) => unreachable!(),
++        FileSource::File1 { file } => (&info.site, &info.page, file),
++        FileSource::File2 { page, file } => (&info.site, page, file),
++        FileSource::File3 { site, page, file } => (site, page, file),
++    };
++    Some(format!(
++        "https://{site}.wjfiles.com/local--files/{page}/{file}",
++    ))
++}
++
++#[test]
++fn file_block_renders_current_and_cross_page_attachment_links() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::render::{Render, html::HtmlRender};
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let html = |input: &str| -> String {
++        let mut input = input.to_owned();
++        crate::preprocess(&mut input);
++        let tokens = crate::tokenize(&input);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++        HtmlRender.render(&tree, &page_info, &settings).body
++    };
++
++    let current = html("[[file example.pdf | Download the file]]");
++    assert!(current.contains("href=\"https://sandbox.wjfiles.com/local--files/some-page/example.pdf\""), "{current}");
++    assert!(current.contains(">Download the file</a>"), "{current}");
++
++    let cross = html("[[file /another-page/filename.pdf | Other file]]");
++    assert!(cross.contains("href=\"https://sandbox.wjfiles.com/local--files/another-page/filename.pdf\""), "{cross}");
++    assert!(cross.contains(">Other file</a>"), "{cross}");
++
++    let bare = html("[[file manual.pdf]]");
++    assert!(bare.contains(">manual.pdf</a>"), "{bare}");
++}
+diff --git a/src/parsing/rule/impls/block/blocks/gallery.rs b/src/parsing/rule/impls/block/blocks/gallery.rs
+new file mode 100644
+index 00000000..69525d1d
+--- /dev/null
++++ b/src/parsing/rule/impls/block/blocks/gallery.rs
+@@ -0,0 +1,189 @@
++/*
++ * parsing/rule/impls/block/blocks/gallery.rs
++ *
++ * ftml - Library to parse Wikidot text
++ * Copyright (C) 2019-2026 Wikijump Team
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU Affero General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ */
++
++use super::prelude::*;
++use crate::tree::{AnchorTarget, AttributeMap, Container, ContainerType, FileSource, LinkLocation};
++use std::borrow::Cow;
++
++pub const BLOCK_GALLERY: BlockRule = BlockRule {
++    name: "block-gallery",
++    accepts_names: &["gallery"],
++    accepts_star: false,
++    accepts_score: false,
++    accepts_newlines: true,
++    parse_fn,
++};
++
++fn parse_fn<'r, 't>(
++    parser: &mut Parser<'r, 't>,
++    name: &'t str,
++    flag_star: bool,
++    flag_score: bool,
++    in_head: bool,
++) -> ParseResult<'r, 't, Elements<'t>> {
++    debug!("Parsing gallery block (in-head {in_head})");
++    assert!(!flag_star, "Gallery doesn't allow star flag");
++    assert!(!flag_score, "Gallery doesn't allow score flag");
++    assert_block_name(&BLOCK_GALLERY, name);
++
++    let mut arguments = parser.get_head_map(&BLOCK_GALLERY, in_head)?;
++    let gallery_size = arguments
++        .get("size")
++        .map(|value| value.as_ref().to_owned())
++        .unwrap_or_else(|| "thumbnail".to_owned());
++    let body = parser.get_body_text(&BLOCK_GALLERY)?;
++    let mut images: Vec<Element<'t>> = Vec::new();
++    let mut errors = Vec::new();
++
++    for line in body.lines() {
++        let line = line.trim();
++        if line.is_empty() {
++            continue;
++        }
++        let Some(content) = line.strip_prefix(':') else {
++            continue;
++        };
++        let mut tokens = split_tokens(content.trim());
++        if tokens.is_empty() {
++            continue;
++        }
++        let source_text = tokens.remove(0);
++        let source = match FileSource::parse(&source_text) {
++            Some(FileSource::Url(_)) => {
++                // Gallery list items must be page attachments, not URLs.
++                errors.push(parser.make_err(ParseErrorKind::BlockMalformedArguments));
++                continue;
++            }
++            Some(source) => source.to_owned(),
++            None => {
++                errors.push(parser.make_err(ParseErrorKind::BlockMalformedArguments));
++                continue;
++            }
++        };
++
++        let mut link = None;
++        let mut target = None;
++        let mut alt = None;
++        for token in tokens {
++            let Some((key, value)) = token.split_once('=') else {
++                continue;
++            };
++            match key.to_ascii_lowercase().as_str() {
++                "alt" => alt = Some(value.to_owned()),
++                "link" => {
++                    let (destination, new_target) = match value.strip_prefix('*') {
++                        Some(rest) => (rest.trim_start(), Some(AnchorTarget::NewTab)),
++                        None => (value, None),
++                    };
++                    link = Some(LinkLocation::parse(Cow::Owned(destination.to_owned())));
++                    target = new_target;
++                }
++                _ => {}
++            }
++        }
++
++        let mut attributes = AttributeMap::new();
++        attributes.insert("size", Cow::Owned(gallery_size.clone()));
++        if let Some(alt) = alt {
++            attributes.insert("alt", Cow::Owned(alt));
++        }
++        images.push(Element::Image {
++            source,
++            link,
++            alignment: None,
++            attributes,
++            target,
++        });
++    }
++
++    if images.is_empty() {
++        // An empty gallery means "all image attachments on this page". The
++        // parser has no attachment listing, so keep the block visible but
++        // report that automatic enumeration is unavailable.
++        errors.push(parser.make_err(ParseErrorKind::NotSupportedMode));
++    }
++
++    let mut attributes = arguments.to_attribute_map(parser.settings());
++    let class = match attributes.get().get("class") {
++        Some(original) => format!("gallery {original}"),
++        None => "gallery".to_owned(),
++    };
++    attributes.insert("class", Cow::Owned(class));
++
++    let element = Element::Container(Container::new(ContainerType::Div, images, attributes));
++    ok!(element, errors)
++}
++
++/// Split a gallery list line into whitespace-separated tokens while allowing
++/// quoted attribute values such as `alt="a photo of me"`.
++fn split_tokens(input: &str) -> Vec<String> {
++    let mut tokens = Vec::new();
++    let mut current = String::new();
++    let mut in_quotes = false;
++    let mut chars = input.chars().peekable();
++
++    while let Some(ch) = chars.next() {
++        match ch {
++            '"' => in_quotes = !in_quotes,
++            '\\' if in_quotes => {
++                if let Some(escaped) = chars.next() {
++                    current.push(escaped);
++                } else {
++                    current.push('\\');
++                }
++            }
++            ch if ch.is_whitespace() && !in_quotes => {
++                if !current.is_empty() {
++                    tokens.push(std::mem::take(&mut current));
++                }
++            }
++            ch => current.push(ch),
++        }
++    }
++    if !current.is_empty() {
++        tokens.push(current);
++    }
++    tokens
++}
++
++#[test]
++fn gallery_parses_explicit_image_list_into_a_container_of_images() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::render::{Render, html::HtmlRender};
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let render = |input: &str| -> (String, Vec<ParseError>) {
++        let mut text = input.to_string();
++        crate::preprocess(&mut text);
++        let tokens = crate::tokenize(&text);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++        (HtmlRender.render(&tree, &page_info, &settings).body, errors)
++    };
++
++    let input = "[[gallery size=\"small\"]]\n: first.jpg alt=\"First photo\" link=\"wiki-page\"\n: /another-page/second.png alt=\"Second\" link=\"*http://example.com\"\n[[/gallery]]";
++    let (html, errors) = render(input);
++    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++    assert!(html.contains("<div class=\"gallery\">"), "{html}");
++    assert!(html.contains("https://sandbox.wjfiles.com/local--resized-images/some-page/first.jpg/small.jpg"), "{html}");
++    assert!(html.contains("alt=\"First photo\""), "{html}");
++    assert!(html.contains("href=\"/wiki-page\""), "{html}");
++    assert!(html.contains("https://sandbox.wjfiles.com/local--resized-images/another-page/second.png/small.jpg"), "{html}");
++    assert!(html.contains("href=\"http://example.com\""), "{html}");
++    assert!(html.contains("target=\"_blank\""), "{html}");
++
++    let (empty_html, empty_errors) = render("[[gallery]]\n[[/gallery]]");
++    assert!(empty_html.contains("<div class=\"gallery\"></div>"), "{empty_html}");
++    assert!(empty_errors.iter().any(|error| error.kind() == ParseErrorKind::NotSupportedMode));
++}
+diff --git a/src/parsing/rule/impls/block/blocks/iframe.rs b/src/parsing/rule/impls/block/blocks/iframe.rs
+index 7619f2c6..800d2f39 100644
+--- a/src/parsing/rule/impls/block/blocks/iframe.rs
++++ b/src/parsing/rule/impls/block/blocks/iframe.rs
+@@ -48,6 +48,25 @@ fn parse_fn<'r, 't>(
+         return Err(parser.make_err(ParseErrorKind::BlockMalformedArguments));
+     }
+ 
++    // Official Wikidot allows a fixed attribute list with restricted values.
++    // `id` is retained as ftml's existing safe-ID extension so its isolation
++    // behavior and snapshots remain intact.
++    for (key, value) in arguments.to_hash_map() {
++        let valid = match key.as_ref().to_ascii_lowercase().as_str() {
++            "frameborder" => matches!(value.as_ref(), "0" | "1"),
++            "align" => matches!(value.as_ref(), "left" | "right" | "top" | "bottom" | "middle"),
++            "scrolling" => matches!(value.as_ref(), "yes" | "no"),
++            "height" | "width" => is_iframe_dimension(value.as_ref()),
++            "class" | "style" | "id" => true,
++            _ => false,
++        };
++
++        if !valid {
++            warn!("Iframe block has unsupported attribute or value: {key}={value:?}");
++            return Err(parser.make_err(ParseErrorKind::BlockMalformedArguments));
++        }
++    }
++
+     let element = Element::Iframe {
+         url: cow!(url),
+         attributes: arguments.to_attribute_map(parser.settings()),
+@@ -55,3 +74,51 @@ fn parse_fn<'r, 't>(
+ 
+     ok!(element)
+ }
++
++fn is_iframe_dimension(value: &str) -> bool {
++    let value = value.trim();
++    let number = value
++        .strip_suffix("px")
++        .or_else(|| value.strip_suffix('%'))
++        .unwrap_or(value);
++    !number.is_empty()
++        && number.bytes().any(|byte| byte.is_ascii_digit())
++        && number.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.')
++        && number.bytes().filter(|byte| *byte == b'.').count() <= 1
++}
++
++#[test]
++fn iframe_rejects_undocumented_attributes_and_invalid_values() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let parse = |input: &str| {
++        let mut input = input.to_owned();
++        crate::preprocess(&mut input);
++        let tokens = crate::tokenize(&input);
++        let (_, errors) = crate::parse(&tokens, &page_info, &settings).into();
++        errors
++    };
++
++    for input in [
++        "[[iframe https://example.com title=\"x\"]]",
++        "[[iframe https://example.com frameborder=\"2\"]]",
++        "[[iframe https://example.com align=\"center\"]]",
++        "[[iframe https://example.com scrolling=\"maybe\"]]",
++        "[[iframe https://example.com height=\"auto\"]]",
++        "[[iframe https://example.com onclick=\"alert(1)\"]]",
++    ] {
++        assert!(!parse(input).is_empty(), "expected rejection for {input}");
++    }
++
++    for input in [
++        "[[iframe https://example.com frameborder=\"0\" align=\"left\" height=\"300px\" width=\"100%\" scrolling=\"no\" class=\"x\" style=\"border:0;\"]]",
++        "[[iframe https://example.com width=\"400\" height=\"300px\"]]",
++        "[[iframe https://example.com id=\"frame\"]]",
++    ] {
++        assert!(parse(input).is_empty(), "expected acceptance for {input}");
++    }
++}
+diff --git a/src/parsing/rule/impls/block/blocks/lines.rs b/src/parsing/rule/impls/block/blocks/lines.rs
+index c1641b3e..0fe621b3 100644
+--- a/src/parsing/rule/impls/block/blocks/lines.rs
++++ b/src/parsing/rule/impls/block/blocks/lines.rs
+@@ -19,6 +19,7 @@
+  */
+ 
+ use super::prelude::*;
++use crate::layout::Layout;
+ use std::num::NonZeroU32;
+ 
+ pub const BLOCK_LINES: BlockRule = BlockRule {
+@@ -41,6 +42,10 @@ fn parse_fn<'r, 't>(
+     assert!(!flag_star, "Lines doesn't allow star flag");
+     assert!(!flag_score, "Lines doesn't allow score flag");
+     assert_block_name(&BLOCK_LINES, name);
++    if parser.settings().layout == Layout::Wikidot {
++        warn!("Lines/Newlines blocks are a Wikijump extension, not Wikidot syntax");
++        return Err(parser.make_err(ParseErrorKind::NotSupportedMode));
++    }
+ 
+     let count = parser.get_head_value(&BLOCK_LINES, in_head, parse_count)?;
+     ok!(Element::LineBreaks(count))
+@@ -67,3 +72,39 @@ fn parse_count<'t>(
+         }
+     }
+ }
++
++#[test]
++fn lines_blocks_are_disabled_in_wikidot_layout_but_kept_for_wikijump() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    fn contains_line_breaks(element: &Element) -> bool {
++        match element {
++            Element::LineBreaks(_) => true,
++            Element::Container(container) => {
++                container.elements().iter().any(contains_line_breaks)
++            }
++            _ => false,
++        }
++    }
++
++    let page_info = PageInfo::dummy();
++    for input in ["[[lines 3]]", "[[newlines 2]]", "A [[lines 3]] B"] {
++        let wikidot = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++        let mut text = input.to_string();
++        crate::preprocess(&mut text);
++        let tokens = crate::tokenize(&text);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &wikidot).into();
++        assert!(
++            errors.iter().any(|error| error.kind() == ParseErrorKind::NotSupportedMode),
++            "Wikidot layout should reject {input:?}: {errors:?}",
++        );
++        assert!(!tree.elements.iter().any(contains_line_breaks));
++
++        let wikijump = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikijump);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &wikijump).into();
++        assert!(errors.is_empty(), "Wikijump layout should keep {input:?}: {errors:?}");
++        assert!(tree.elements.iter().any(contains_line_breaks));
++    }
++}
+diff --git a/src/parsing/rule/impls/block/blocks/math.rs b/src/parsing/rule/impls/block/blocks/math.rs
+index ba9ff833..c941dd6b 100644
+--- a/src/parsing/rule/impls/block/blocks/math.rs
++++ b/src/parsing/rule/impls/block/blocks/math.rs
+@@ -19,6 +19,13 @@
+  */
+ 
+ use super::prelude::*;
++use std::borrow::Cow;
++
++const SUPPORTED_MATH_ENVIRONMENTS: &[&str] = &[
++    "align", "alignat", "aligned", "alignedat", "array", "Bmatrix", "bmatrix", "cases",
++    "eqnarray", "equation", "gather", "gathered", "matrix", "multline", "pmatrix",
++    "smallmatrix", "split", "subarray", "Vmatrix", "vmatrix",
++];
+ 
+ pub const BLOCK_MATH: BlockRule = BlockRule {
+     name: "block-math",
+@@ -41,19 +48,107 @@ fn parse_fn<'r, 't>(
+     assert!(!flag_score, "User doesn't allow score flag");
+     assert_block_name(&BLOCK_MATH, name);
+ 
+-    let name = parser.get_head_value(&BLOCK_MATH, in_head, |_, value| {
+-        Ok(value.map(|s| cow!(s.trim())))
++    let header = parser.get_head_value(&BLOCK_MATH, in_head, |_, value| {
++        Ok(value.map(str::trim))
+     })?;
++    let (name, environment) = parse_math_header(header);
+ 
+-    let latex_source = parser.get_body_text(&BLOCK_MATH)?.trim();
+-    if latex_source.is_empty() {
++    let body = parser.get_body_text(&BLOCK_MATH)?.trim();
++    if body.is_empty() {
+         return Err(parser.make_err(ParseErrorKind::RuleFailed));
+     }
+ 
++    let latex_source = match environment {
++        Some(environment) => {
++            if !SUPPORTED_MATH_ENVIRONMENTS.contains(&environment.as_str()) {
++                return Err(parser.make_err(ParseErrorKind::BlockMalformedArguments));
++            }
++
++            // Wikidot's `type="align"` is documented as equivalent to
++            // wrapping the equation in `\begin{align}...\end{align}`.
++            format!("\\begin{{{environment}}}\n{body}\n\\end{{{environment}}}")
++        }
++        None => body.to_string(),
++    };
++
+     let element = Element::Math {
+-        name,
+-        latex_source: cow!(latex_source),
++        name: name.map(Cow::Owned),
++        latex_source: Cow::Owned(latex_source),
+     };
+ 
+     ok!(element)
+ }
++
++/// Parse the optional math label and `type="environment"` argument.
++///
++/// Environment names never contain whitespace, so tokenizing the header by
++/// whitespace is sufficient; quoted type values are unquoted. Any remaining
++/// tokens form the equation label, preserving spaces.
++fn parse_math_header(header: Option<&str>) -> (Option<String>, Option<String>) {
++    let Some(header) = header else {
++        return (None, None);
++    };
++
++    let mut label_parts = Vec::new();
++    let mut environment = None;
++    for token in header.split_whitespace() {
++        if let Some(value) = token.strip_prefix("type=") {
++            let value = value.trim_matches('"').trim_matches('\'');
++            environment = Some(value.to_string());
++        } else {
++            label_parts.push(token);
++        }
++    }
++
++    let label = if label_parts.is_empty() {
++        None
++    } else {
++        Some(label_parts.join(" "))
++    };
++    (label, environment)
++}
++
++#[test]
++fn math_type_attribute_selects_environment_and_preserves_label() {
++    assert_eq!(
++        parse_math_header(Some("label1")),
++        (Some("label1".to_string()), None),
++    );
++    assert_eq!(
++        parse_math_header(Some("type=\"align\"")),
++        (None, Some("align".to_string())),
++    );
++    assert_eq!(
++        parse_math_header(Some("label2 type=\"matrix\"")),
++        (Some("label2".to_string()), Some("matrix".to_string())),
++    );
++    assert_eq!(
++        parse_math_header(Some("two words type='gather'")),
++        (Some("two words".to_string()), Some("gather".to_string())),
++    );
++
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::settings::{WikitextMode, WikitextSettings};
++    use crate::tree::Element;
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let mut input = "[[math label2 type=\"align\"]]\nE = mc^2\n[[/math]]".to_string();
++    crate::preprocess(&mut input);
++    let tokens = crate::tokenize(&input);
++    let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++    let Element::Math { name, latex_source } = &tree.elements[0] else {
++        panic!("expected math element, got {:?}", tree.elements[0]);
++    };
++    assert_eq!(name.as_deref(), Some("label2"));
++    assert!(latex_source.starts_with("\\begin{align}\nE = mc^2\n\\end{align}"));
++
++    // Unsupported environments are rejected as malformed arguments.
++    let mut input = "[[math type=\"madeup\"]]\nE = mc^2\n[[/math]]".to_string();
++    crate::preprocess(&mut input);
++    let tokens = crate::tokenize(&input);
++    let (_, errors) = crate::parse(&tokens, &page_info, &settings).into();
++    assert!(!errors.is_empty());
++}
+diff --git a/src/parsing/rule/impls/block/blocks/mod.rs b/src/parsing/rule/impls/block/blocks/mod.rs
+index d49a2f7b..6034a6cf 100644
+--- a/src/parsing/rule/impls/block/blocks/mod.rs
++++ b/src/parsing/rule/impls/block/blocks/mod.rs
+@@ -63,6 +63,7 @@ mod anchor;
+ mod bibcite;
+ mod bibliography;
+ mod blockquote;
++mod button;
+ mod bold;
+ mod char;
+ mod checkbox;
+@@ -72,6 +73,9 @@ mod date;
+ mod del;
+ mod div;
+ mod embed;
++mod file;
++mod gallery;
++mod social;
+ mod equation_ref;
+ mod footnote;
+ mod hidden;
+@@ -118,6 +122,7 @@ pub use self::anchor::BLOCK_ANCHOR;
+ pub use self::bibcite::BLOCK_BIBCITE;
+ pub use self::bibliography::BLOCK_BIBLIOGRAPHY;
+ pub use self::blockquote::BLOCK_BLOCKQUOTE;
++pub use self::button::BLOCK_BUTTON;
+ pub use self::bold::BLOCK_BOLD;
+ pub use self::char::BLOCK_CHAR;
+ pub use self::checkbox::BLOCK_CHECKBOX;
+@@ -127,6 +132,9 @@ pub use self::date::BLOCK_DATE;
+ pub use self::del::BLOCK_DEL;
+ pub use self::div::BLOCK_DIV;
+ pub use self::embed::BLOCK_EMBED;
++pub use self::file::BLOCK_FILE;
++pub use self::gallery::BLOCK_GALLERY;
++pub use self::social::BLOCK_SOCIAL;
+ pub use self::equation_ref::BLOCK_EQUATION_REF;
+ pub use self::footnote::{BLOCK_FOOTNOTE, BLOCK_FOOTNOTE_BLOCK};
+ pub use self::hidden::BLOCK_HIDDEN;
+diff --git a/src/parsing/rule/impls/block/blocks/note.rs b/src/parsing/rule/impls/block/blocks/note.rs
+index ea35f9fc..3f457695 100644
+--- a/src/parsing/rule/impls/block/blocks/note.rs
++++ b/src/parsing/rule/impls/block/blocks/note.rs
+@@ -50,9 +50,11 @@ fn parse_note_block<'r, 't>(
+         return Err(parser.make_err(ParseErrorKind::NotSupportedInline));
+     }
+ 
+-    // Get body content, without paragraphs
+-    let (elements, errors, paragraph_safe) =
+-        parser.get_body_elements(&BLOCK_NOTE, false)?.into();
++    // Wikidot notes are block containers with paragraph children:
++    // `<div class="wiki-note"><p>...</p></div>`. This also makes the note
++    // itself a block element rather than producing invalid `<p><div>...`.
++    let (elements, errors, _) =
++        parser.get_body_elements(&BLOCK_NOTE, true)?.into();
+ 
+     // Build and return element
+     let element = Element::Container(Container::new(
+@@ -61,5 +63,28 @@ fn parse_note_block<'r, 't>(
+         arguments.to_attribute_map(parser.settings()),
+     ));
+ 
+-    ok!(paragraph_safe; element, errors)
++    // A note is always a block container, even when it is empty or contains
++    // only nested notes. Never let its parent paragraph wrap it in `<p>`.
++    ok!(false; element, errors)
++}
++
++#[test]
++fn note_renders_wiki_note_with_paragraph_children() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::render::{Render, html::HtmlRender};
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let mut input = "[[note]]\nHello world.\n[[/note]]".to_string();
++    crate::preprocess(&mut input);
++    let tokens = crate::tokenize(&input);
++    let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++    let html = HtmlRender.render(&tree, &page_info, &settings);
++    assert_eq!(
++        html.body,
++        "<div class=\"wiki-note\"><p>Hello world.</p></div>",
++    );
+ }
+diff --git a/src/parsing/rule/impls/block/blocks/size.rs b/src/parsing/rule/impls/block/blocks/size.rs
+index 0adba335..2757a418 100644
+--- a/src/parsing/rule/impls/block/blocks/size.rs
++++ b/src/parsing/rule/impls/block/blocks/size.rs
+@@ -31,6 +31,11 @@ pub const BLOCK_SIZE: BlockRule = BlockRule {
+     parse_fn,
+ };
+ 
++const SIZE_KEYWORDS: &[&str] = &[
++    "xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "smaller",
++    "larger",
++];
++
+ fn parse_fn<'r, 't>(
+     parser: &mut Parser<'r, 't>,
+     name: &'t str,
+@@ -43,11 +48,16 @@ fn parse_fn<'r, 't>(
+     assert!(!flag_score, "Size doesn't allow score flag");
+     assert_block_name(&BLOCK_SIZE, name);
+ 
+-    let size =
+-        parser.get_head_value(&BLOCK_SIZE, in_head, |parser, value| match value {
+-            Some(size) => Ok(format!("font-size: {size};")),
+-            None => Err(parser.make_err(ParseErrorKind::BlockMissingArguments)),
+-        })?;
++    let raw_size = parser.get_head_value(&BLOCK_SIZE, in_head, |parser, value| match value {
++        Some(size) => Ok(size.trim()),
++        None => Err(parser.make_err(ParseErrorKind::BlockMissingArguments)),
++    })?;
++
++    if !is_allowed_size(raw_size) {
++        warn!("Invalid size block value: {raw_size:?}");
++        return Err(parser.make_err(ParseErrorKind::BlockMalformedArguments));
++    }
++    let size = format!("font-size: {raw_size};");
+ 
+     // Get body content, without paragraphs
+     let (elements, errors, paragraph_safe) =
+@@ -64,3 +74,81 @@ fn parse_fn<'r, 't>(
+ 
+     ok!(paragraph_safe; element, errors)
+ }
++
++fn is_allowed_size(value: &str) -> bool {
++    if SIZE_KEYWORDS.contains(&value) {
++        return true;
++    }
++
++    let number = value
++        .strip_suffix("em")
++        .or_else(|| value.strip_suffix("px"))
++        .or_else(|| value.strip_suffix('%'));
++    let Some(number) = number else {
++        return false;
++    };
++    if !(1..=5).contains(&number.len()) {
++        return false;
++    }
++
++    match number.split_once('.') {
++        Some((integer, fraction)) => {
++            !fraction.is_empty()
++                && fraction.bytes().all(|byte| byte.is_ascii_digit())
++                && (integer.is_empty() || integer.bytes().all(|byte| byte.is_ascii_digit()))
++        }
++        None => !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()),
++    }
++}
++
++#[test]
++fn size_block_validates_documented_values_in_the_kernel() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    fn contains_size(element: &Element) -> bool {
++        match element {
++            Element::Container(container) => {
++                container.ctype() == ContainerType::Size
++                    || container.elements().iter().any(contains_size)
++            }
++            _ => false,
++        }
++    }
++
++    fn parse_summary(input: &str) -> (bool, Vec<ParseErrorKind>) {
++        let page_info = PageInfo::dummy();
++        let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++        let mut input = input.to_owned();
++        crate::preprocess(&mut input);
++        let tokens = crate::tokenize(&input);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++        let parsed_size = tree.elements.iter().any(contains_size);
++        let by_rule = errors
++            .iter()
++            .filter(|error| error.rule() == "block-size")
++            .map(ParseError::kind)
++            .collect();
++        (parsed_size, by_rule)
++    }
++
++    for valid in [
++        "xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "smaller",
++        "larger", "150%", "12px", "0.8em", ".5em", "18.75px",
++    ] {
++        let (parsed_size, warnings) = parse_summary(&format!("[[size {valid}]]x[[/size]]"));
++        assert!(parsed_size, "valid size {valid} should parse");
++        assert!(warnings.is_empty(), "valid size {valid} warned: {warnings:?}");
++    }
++
++    for invalid in ["12pt", "2vh", "huge", "12PX", "123456px", "120", "1.2.3em", "12px; color:red", "12."] {
++        let (parsed_size, warnings) = parse_summary(&format!("[[size {invalid}]]x[[/size]]"));
++        assert!(!parsed_size, "invalid size {invalid} should fall back");
++        assert_eq!(warnings, vec![ParseErrorKind::BlockMalformedArguments]);
++    }
++
++    let (parsed_size, warnings) = parse_summary("[[size  12px  ]]x[[/size]]");
++    assert!(parsed_size);
++    assert!(warnings.is_empty());
++}
+diff --git a/src/parsing/rule/impls/block/blocks/social.rs b/src/parsing/rule/impls/block/blocks/social.rs
+new file mode 100644
+index 00000000..5ca9f6e9
+--- /dev/null
++++ b/src/parsing/rule/impls/block/blocks/social.rs
+@@ -0,0 +1,209 @@
++/*
++ * parsing/rule/impls/block/blocks/social.rs
++ *
++ * ftml - Library to parse Wikidot text
++ * Copyright (C) 2019-2026 Wikijump Team
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU Affero General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ */
++
++use super::prelude::*;
++use crate::tree::{AttributeMap, Container, ContainerType, FileSource, LinkLocation};
++use std::borrow::Cow;
++
++pub const BLOCK_SOCIAL: BlockRule = BlockRule {
++    name: "block-social",
++    accepts_names: &["social"],
++    accepts_star: false,
++    accepts_score: false,
++    accepts_newlines: false,
++    parse_fn,
++};
++
++struct SocialService {
++    name: &'static str,
++    icon: &'static str,
++    title: &'static str,
++}
++
++const SERVICES: &[SocialService] = &[
++    SocialService { name: "blinklist", icon: "blinklist.png", title: "BlinkList" },
++    SocialService { name: "blogmarks", icon: "blogmarks.png", title: "blogmarks" },
++    SocialService { name: "del.icio.us", icon: "delicious.png", title: "del.icio.us" },
++    SocialService { name: "digg", icon: "digg.png", title: "digg" },
++    SocialService { name: "fark", icon: "fark.png", title: "Fark" },
++    SocialService { name: "feedmelinks", icon: "feedmelinks.png", title: "feedmelinks" },
++    SocialService { name: "furl", icon: "furl.png", title: "Furl" },
++    SocialService { name: "linkagogo", icon: "linkagogo.png", title: "LinkaGoGo" },
++    SocialService { name: "newsvine", icon: "newsvine.png", title: "NewsVine" },
++    SocialService { name: "netvouz", icon: "netvouz.png", title: "Netvouz" },
++    SocialService { name: "reddit", icon: "reddit.png", title: "Reddit" },
++    SocialService { name: "yahoomyweb", icon: "yahoomyweb.png", title: "YahooMyWeb" },
++    SocialService { name: "facebook", icon: "facebook.gif", title: "Facebook" },
++];
++
++const DEFAULT_SERVICES: &[&str] = &[
++    "blinklist",
++    "blogmarks",
++    "del.icio.us",
++    "digg",
++    "fark",
++    "feedmelinks",
++    "furl",
++    "linkagogo",
++    "newsvine",
++    "netvouz",
++    "reddit",
++    "yahoomyweb",
++    "facebook",
++];
++
++fn parse_fn<'r, 't>(
++    parser: &mut Parser<'r, 't>,
++    name: &'t str,
++    flag_star: bool,
++    flag_score: bool,
++    in_head: bool,
++) -> ParseResult<'r, 't, Elements<'t>> {
++    debug!("Parsing social block (in-head {in_head})");
++    assert!(!flag_star, "Social doesn't allow star flag");
++    assert!(!flag_score, "Social doesn't allow score flag");
++    assert_block_name(&BLOCK_SOCIAL, name);
++
++    let header = parser.get_head_value(&BLOCK_SOCIAL, in_head, |_parser, value| match value {
++        Some(value) => Ok(Some(value)),
++        None => Ok(None),
++    })?;
++    let requested: Vec<&str> = match header {
++        Some(value) if !value.trim().is_empty() => {
++            value.split(',').map(str::trim).filter(|name| !name.is_empty()).collect()
++        }
++        _ => DEFAULT_SERVICES.to_vec(),
++    };
++
++    let info = parser.page_info();
++    let host = if info.site.contains('.') {
++        info.site.to_string()
++    } else {
++        format!("{}.wikidot.com", info.site)
++    };
++    let page_path = match info.category.as_deref() {
++        Some(category) => format!("{category}:{}", info.page),
++        None => info.page.to_string(),
++    };
++    let page_url = format!("https://{host}/{page_path}");
++    let encoded_url = encode_query(&page_url);
++    let encoded_title = encode_query(&info.title);
++
++    let mut children = Vec::new();
++    let mut errors = Vec::new();
++    for requested_name in requested {
++        let Some(service) = find_service(requested_name) else {
++            errors.push(parser.make_err(ParseErrorKind::BlockMalformedArguments));
++            continue;
++        };
++        let share_url = match service.name {
++            "blinklist" => format!("http://www.blinklist.com/index.php?Action=Blink/addblink.php&Description=&Url={encoded_url}&Title={encoded_title}"),
++            "blogmarks" => format!("http://blogmarks.net/my/new.php?mini=1&simple=1&url={encoded_url}&title={encoded_title}"),
++            "del.icio.us" => format!("http://del.icio.us/post?url={encoded_url}&title={encoded_title}"),
++            "digg" => format!("http://digg.com/submit?phase=2&url={encoded_url}&title={encoded_title}"),
++            "fark" => format!("http://cgi.fark.com/cgi/fark/edit.pl?new_url={encoded_url}&new_comment={encoded_title}&linktype=Misc"),
++            "feedmelinks" => format!("http://feedmelinks.com/categorize?from=toolbar&op=submit&url={encoded_url}&name={encoded_title}"),
++            "furl" => format!("http://www.furl.net/storeIt.jsp?u={encoded_url}&t={encoded_title}"),
++            "linkagogo" => format!("http://www.linkagogo.com/go/AddNoPopup?url={encoded_url}&title={encoded_title}"),
++            "newsvine" => format!("http://www.newsvine.com/_tools/seed&save?u={encoded_url}&h={encoded_title}"),
++            "netvouz" => format!("http://www.netvouz.com/action/submitBookmark?url={encoded_url}&title={encoded_title}&description={encoded_title}"),
++            "reddit" => format!("http://reddit.com/submit?url={encoded_url}&title={encoded_title}"),
++            "yahoomyweb" => format!("http://myweb2.search.yahoo.com/myresults/bookmarklet?u={encoded_url}&={encoded_title}"),
++            "facebook" => format!("http://www.facebook.com/share.php?u={encoded_url}"),
++            _ => unreachable!("known service should have a share URL"),
++        };
++        let icon_url = format!(
++            "https://www.wikidot.com/common--images/social/{}",
++            service.icon,
++        );
++        let mut attributes = AttributeMap::new();
++        attributes.insert("alt", Cow::Owned(service.title.to_owned()));
++        children.push(Element::Image {
++            source: FileSource::Url(Cow::Owned(icon_url)),
++            link: Some(LinkLocation::Url(Cow::Owned(share_url))),
++            alignment: None,
++            attributes,
++            target: None,
++        });
++    }
++
++    let mut attributes = AttributeMap::new();
++    attributes.insert("class", Cow::Owned("social".to_owned()));
++    let element = Element::Container(Container::new(ContainerType::Span, children, attributes));
++    ok!(element, errors)
++}
++
++fn find_service(requested: &str) -> Option<&'static SocialService> {
++    let requested = requested.trim();
++    let alias = if requested.eq_ignore_ascii_case("delicious") {
++        "del.icio.us"
++    } else if requested.eq_ignore_ascii_case("link-a-gogo") {
++        "linkagogo"
++    } else if requested.eq_ignore_ascii_case("yahoo") {
++        "yahoomyweb"
++    } else {
++        requested
++    };
++    SERVICES.iter().find(|service| service.name.eq_ignore_ascii_case(alias))
++}
++
++fn encode_query(value: &str) -> String {
++    let mut encoded = String::new();
++    for byte in value.bytes() {
++        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
++            encoded.push(byte as char);
++        } else {
++            encoded.push_str(&format!("%{byte:02X}"));
++        }
++    }
++    encoded
++}
++
++#[test]
++fn social_block_renders_selected_icons_and_encoded_share_urls() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::render::{Render, html::HtmlRender};
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let render = |input: &str| -> (String, Vec<ParseError>) {
++        let mut text = input.to_string();
++        crate::preprocess(&mut text);
++        let tokens = crate::tokenize(&text);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++        (HtmlRender.render(&tree, &page_info, &settings).body, errors)
++    };
++
++    let (html, errors) = render("[[social digg, reddit]]");
++    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++    assert!(html.contains("<span class=\"social\">"), "{html}");
++    assert!(html.contains("https://www.wikidot.com/common--images/social/digg.png"), "{html}");
++    assert!(html.contains("https://www.wikidot.com/common--images/social/reddit.png"), "{html}");
++    let encoded_url = "https%3A%2F%2Fsandbox.wikidot.com%2Fsome-page";
++    let encoded_title = "A%20page%20for%20the%20age";
++    assert!(html.contains(&format!("href=\"http://digg.com/submit?phase=2&amp;url={encoded_url}&amp;title={encoded_title}\"")), "{html}");
++    assert!(html.contains(&format!("href=\"http://reddit.com/submit?url={encoded_url}&amp;title={encoded_title}\"")), "{html}");
++    assert!(html.contains("alt=\"digg\""), "{html}");
++
++    let (default_html, default_errors) = render("[[social]]");
++    assert!(default_errors.is_empty(), "unexpected errors: {default_errors:?}");
++    assert_eq!(default_html.matches("<img").count(), DEFAULT_SERVICES.len());
++    assert_eq!(default_html.matches("<img").count(), 13);
++
++    let (unknown_html, unknown_errors) = render("[[social madeup, digg, delicious]]");
++    assert!(unknown_html.contains("social/digg.png"), "{unknown_html}");
++    assert!(unknown_html.contains("social/delicious.png"), "{unknown_html}");
++    assert_eq!(unknown_html.matches("<img").count(), 2);
++    assert!(unknown_errors.iter().any(|error| error.kind() == ParseErrorKind::BlockMalformedArguments));
++}
+diff --git a/src/parsing/rule/impls/block/mapping.rs b/src/parsing/rule/impls/block/mapping.rs
+index 4722aad9..7ee9389e 100644
+--- a/src/parsing/rule/impls/block/mapping.rs
++++ b/src/parsing/rule/impls/block/mapping.rs
+@@ -23,7 +23,7 @@ use std::collections::HashMap;
+ use std::sync::LazyLock;
+ use unicase::UniCase;
+ 
+-pub const BLOCK_RULES: [BlockRule; 64] = [
++pub const BLOCK_RULES: [BlockRule; 68] = [
+     BLOCK_ALIGN_CENTER,
+     BLOCK_ALIGN_JUSTIFY,
+     BLOCK_ALIGN_LEFT,
+@@ -42,6 +42,10 @@ pub const BLOCK_RULES: [BlockRule; 64] = [
+     BLOCK_DEL,
+     BLOCK_DIV,
+     BLOCK_EMBED,
++    BLOCK_FILE,
++    BLOCK_GALLERY,
++    BLOCK_SOCIAL,
++    BLOCK_BUTTON,
+     BLOCK_EQUATION_REF,
+     BLOCK_FOOTNOTE,
+     BLOCK_FOOTNOTE_BLOCK,
+diff --git a/src/parsing/rule/impls/dash.rs b/src/parsing/rule/impls/dash.rs
+index 6a669fc0..3ea58096 100644
+--- a/src/parsing/rule/impls/dash.rs
++++ b/src/parsing/rule/impls/dash.rs
+@@ -27,10 +27,46 @@ pub const RULE_DASH: Rule = Rule {
+ };
+ 
+ fn try_consume_fn<'r, 't>(
+-    _parser: &mut Parser<'r, 't>,
++    parser: &mut Parser<'r, 't>,
+ ) -> ParseResult<'r, 't, Elements<'t>> {
+     debug!("Consuming token to create an em dash");
+ 
++    // The official Typography rule says `--` becomes an em dash only when
++    // surrounded by spaces. Unspaced double dashes (including a bare line
++    // `--` or the `---` misparsed in FIX-001) must remain literal text.
++    let span = parser.current().span.clone();
++    let text = parser.full_text().inner();
++    let before = text[..span.start].chars().next_back();
++    let after = text[span.end..].chars().next();
++    if before != Some(' ') || after != Some(' ') {
++        return Err(parser.make_err(ParseErrorKind::RuleFailed));
++    }
++
+     // — - EM DASH
+     ok!(text!("\u{2014}"))
+ }
++
++#[test]
++fn em_dash_requires_surrounding_whitespace() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::render::{Render, html::HtmlRender};
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let html = |input: &str| -> String {
++        let mut input = input.to_owned();
++        crate::preprocess(&mut input);
++        let tokens = crate::tokenize(&input);
++        let (tree, _errors) = crate::parse(&tokens, &page_info, &settings).into();
++        HtmlRender.render(&tree, &page_info, &settings).body
++    };
++
++    assert_eq!(html("An em -- dash"), "<p>An em — dash</p>");
++    assert_eq!(html("An em--dash"), "<p>An em--dash</p>");
++    assert_eq!(html("--"), "<p>--</p>");
++    assert_eq!(html("---"), "<p>---</p>");
++    assert_eq!(html("word --"), "<p>word --</p>");
++    assert_eq!(html("-- word"), "<p>-- word</p>");
++}
+diff --git a/src/parsing/rule/impls/horizontal_rule.rs b/src/parsing/rule/impls/horizontal_rule.rs
+index 91abb492..727a50c9 100644
+--- a/src/parsing/rule/impls/horizontal_rule.rs
++++ b/src/parsing/rule/impls/horizontal_rule.rs
+@@ -34,3 +34,27 @@ fn try_consume_fn<'r, 't>(
+     parser.get_optional_line_break()?;
+     ok!(Element::HorizontalRule)
+ }
++
++#[test]
++fn horizontal_rule_requires_at_least_four_dashes() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::settings::{WikitextMode, WikitextSettings};
++    use crate::tree::Element;
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++
++    let has_rule = |input: &str| {
++        let tokens = crate::tokenize(input);
++        let (tree, _) = crate::parse(&tokens, &page_info, &settings).into();
++        tree.elements
++            .iter()
++            .any(|element| matches!(element, Element::HorizontalRule))
++    };
++
++    assert!(!has_rule("---"));
++    assert!(has_rule("----"));
++    assert!(has_rule("-----"));
++    assert!(!has_rule("--"));
++}
+diff --git a/src/parsing/rule/impls/link_single.rs b/src/parsing/rule/impls/link_single.rs
+index 82b42f77..313c1090 100644
+--- a/src/parsing/rule/impls/link_single.rs
++++ b/src/parsing/rule/impls/link_single.rs
+@@ -68,48 +68,82 @@ fn try_consume_link<'r, 't>(
+         },
+     );
+ 
+-    // Gather path for link
+-    let url = collect_text(
++    // Gather path for link. Unlike ordinary URL links, official InterWiki
++    // links may omit the label (`[wikipedia:Article]`), so the right bracket
++    // must also be a valid terminator for the URL portion.
++    let (url, terminator) = collect_text_keep(
+         parser,
+         rule,
+-        &[ParseCondition::current(Token::Whitespace)],
+         &[
++            ParseCondition::current(Token::Whitespace),
+             ParseCondition::current(Token::RightBracket),
++        ],
++        &[
+             ParseCondition::current(Token::ParagraphBreak),
+             ParseCondition::current(Token::LineBreak),
+         ],
+         None,
+     )?;
+-
+-    // Return error if the resultant URL is not valid.
+-    if !url_valid(url) {
++    let url = url.trim();
++
++    // Wikidot's official InterWiki syntax uses single brackets,
++    // e.g. `[wikipedia:Albert_Einstein Albert]`. ftml's InterWiki
++    // settings already know the URL templates; use them here before
++    // falling back to ordinary URL validation.
++    let interwiki_url = parser.settings().interwiki.build(url);
++    let is_email = is_email_address(url);
++    if interwiki_url.is_none() && !url_valid(url) && !is_email {
+         return Err(parser.make_err(ParseErrorKind::InvalidUrl));
+     }
+ 
+     trace!("Retrieved URL '{url}' for link, now fetching label");
+ 
+-    // Gather label for link
+-    let label = collect_text(
+-        parser,
+-        rule,
+-        &[ParseCondition::current(Token::RightBracket)],
+-        &[
+-            ParseCondition::current(Token::ParagraphBreak),
+-            ParseCondition::current(Token::LineBreak),
+-        ],
+-        None,
+-    )?;
++    // Gather label for link. If the URL was terminated by the closing
++    // bracket, there is no label and the bracket was already consumed.
++    let label = match terminator.token {
++        Token::Whitespace => collect_text(
++            parser,
++            rule,
++            &[ParseCondition::current(Token::RightBracket)],
++            &[
++                ParseCondition::current(Token::ParagraphBreak),
++                ParseCondition::current(Token::LineBreak),
++            ],
++            None,
++        )?,
++        Token::RightBracket => "",
++        _ => unreachable!(),
++    };
+ 
+     trace!("Retrieved label for link, now build element (label '{label}')");
+ 
+-    // Trim label
+-    let label = label.trim();
++    // Trim label. For the official no-label InterWiki form, display the
++    // target path (the part after the prefix), as Wikidot does.
++    let mut label = label.trim().to_string();
++    if label.is_empty() && interwiki_url.is_some() {
++        label = url
++            .split_once(':')
++            .map(|(_, target)| target)
++            .unwrap_or("")
++            .to_string();
++    } else if label.is_empty() && is_email {
++        label = url.to_string();
++    }
++
++    let (link, ltype) = match interwiki_url {
++        Some(url) => (LinkLocation::Url(url.into()), LinkType::Interwiki),
++        None if is_email => (
++            LinkLocation::Url(format!("mailto:{url}").into()),
++            LinkType::Direct,
++        ),
++        None => (LinkLocation::Url(cow!(url)), LinkType::Direct),
++    };
+ 
+     // Build link element
+     let element = Element::Link {
+-        ltype: LinkType::Direct,
+-        link: LinkLocation::Url(cow!(url)),
+-        label: LinkLabel::Text(cow!(label)),
++        ltype,
++        link,
++        label: LinkLabel::Text(label.into()),
+         target,
+     };
+ 
+@@ -117,6 +151,41 @@ fn try_consume_link<'r, 't>(
+     ok!(element)
+ }
+ 
++
++#[test]
++fn single_bracket_official_interwiki_links() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::render::{Render, html::HtmlRender};
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++
++    // Keep assertions on owned values so the parsed SyntaxTree is local.
++    let html = |input: &str| -> String {
++        let mut input = input.to_owned();
++        crate::preprocess(&mut input);
++        let tokens = crate::tokenize(&input);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++        let html = HtmlRender.render(&tree, &page_info, &settings);
++        html.body
++    };
++
++    let default_label = html("[wikipedia:Albert_Einstein]");
++    assert!(default_label.contains("href=\"https://wikipedia.org/wiki/Albert_Einstein\""), "{default_label}");
++    assert!(default_label.contains(">Albert_Einstein</a>"), "{default_label}");
++
++    let labeled = html("[wikipedia:it:Albert_Einstein Albert]");
++    assert!(labeled.contains("href=\"https://wikipedia.org/wiki/it:Albert_Einstein\""), "{labeled}");
++    assert!(labeled.contains(">Albert</a>"), "{labeled}");
++
++    // Unknown prefixes must still be rejected as ordinary links.
++    let unknown = html("[madeup:Albert_Einstein]");
++    assert!(!unknown.contains("<a "), "{unknown}");
++}
++
+ fn url_valid(url: &str) -> bool {
+     // If url is an empty string
+     if url.is_empty() {
+@@ -135,3 +204,46 @@ fn url_valid(url: &str) -> bool {
+ 
+     false
+ }
++
++fn is_email_address(value: &str) -> bool {
++    let Some((local, domain)) = value.split_once('@') else {
++        return false;
++    };
++    if local.is_empty() || domain.contains('@') || !domain.contains('.') {
++        return false;
++    }
++    domain.split('.').all(|label| !label.is_empty())
++        && !local.chars().any(char::is_whitespace)
++        && !domain.chars().any(char::is_whitespace)
++}
++
++#[test]
++fn single_bracket_labelled_and_unlabelled_email_links() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::render::{Render, html::HtmlRender};
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let html = |input: &str| -> String {
++        let mut input = input.to_owned();
++        crate::preprocess(&mut input);
++        let tokens = crate::tokenize(&input);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++        HtmlRender.render(&tree, &page_info, &settings).body
++    };
++
++    let labelled = html("[support@example.com email me!]");
++    assert!(labelled.contains("href=\"mailto:support@example.com\""), "{labelled}");
++    assert!(labelled.contains(">email me!</a>"), "{labelled}");
++
++    let unlabelled = html("[support@example.com]");
++    assert!(unlabelled.contains("href=\"mailto:support@example.com\""), "{unlabelled}");
++    assert!(unlabelled.contains(">support@example.com</a>"), "{unlabelled}");
++
++    // Ordinary bare emails still use the dedicated obfuscated email element.
++    let bare = html("support@example.com");
++    assert!(bare.contains("wiki-email"), "{bare}");
++}
+diff --git a/src/parsing/rule/impls/link_triple.rs b/src/parsing/rule/impls/link_triple.rs
+index 31ce919b..661e329f 100644
+--- a/src/parsing/rule/impls/link_triple.rs
++++ b/src/parsing/rule/impls/link_triple.rs
+@@ -30,6 +30,7 @@
+ 
+ use super::prelude::*;
+ use crate::tree::{AnchorTarget, LinkLabel, LinkLocation};
++use crate::url::is_url;
+ 
+ pub const RULE_LINK_TRIPLE: Rule = Rule {
+     name: "link-triple",
+@@ -112,11 +113,25 @@ fn build_same<'r, 't>(
+ ) -> ParseResult<'r, 't, Elements<'t>> {
+     debug!("Building link with same URL and label (url '{url}')");
+ 
+-    // Remove category, if present.
+-    // If None, then the label is the original URL.
+-    let label = match strip_category(url) {
++    // Remove category, if present. For unlabeled page links with an anchor
++    // (e.g. `[[[doc#toc1]]]`), Wikidot displays only the page name, not the
++    // fragment. External URLs, local paths, anchors, and the legacy internal
++    // InterWiki form keep their full text as the label.
++    let label_source = if !is_url(url)
++        && !url.starts_with('/')
++        && !url.starts_with('#')
++        && !url.starts_with('!')
++    {
++        url.split_once('#')
++            .map(|(page, _)| page)
++            .filter(|page| !page.is_empty())
++            .unwrap_or(url)
++    } else {
++        url
++    };
++    let label = match strip_category(label_source) {
+         Some(stripped) => cow!(stripped),
+-        None => cow!(url),
++        None => cow!(label_source),
+     };
+ 
+     // Parse out link location
+@@ -265,3 +280,34 @@ fn test_strip_category() {
+     test!(": snippets : redirect", Some("redirect"));
+     test!(":", None);
+ }
++
++#[test]
++fn unlabeled_page_link_with_anchor_hides_fragment_from_label() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::render::{Render, html::HtmlRender};
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++
++    let html = |input: &str| -> String {
++        let mut input = input.to_owned();
++        crate::preprocess(&mut input);
++        let tokens = crate::tokenize(&input);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++        HtmlRender.render(&tree, &page_info, &settings).body
++    };
++
++    let anchor = html("[[[doc#toc1]]]");
++    assert!(anchor.contains("href=\"/doc#toc1\""), "{anchor}");
++    assert!(anchor.contains(">doc</a>"), "{anchor}");
++
++    let categorized = html("[[[category: doc#toc1]]]");
++    assert!(categorized.contains(">doc</a>"), "{categorized}");
++
++    // External URLs keep their entire URL as the label, including the fragment.
++    let external = html("[[[https://example.com/page#section]]]");
++    assert!(external.contains("//example.com/page#section</a>"), "{external}");
++}
+diff --git a/src/render/handle.rs b/src/render/handle.rs
+index 63ab674d..0a71ac25 100644
+--- a/src/render/handle.rs
++++ b/src/render/handle.rs
+@@ -57,9 +57,12 @@ impl Handle {
+ 
+     pub fn get_user_info<'a>(&self, name: &'a str) -> Option<UserInfo<'a>> {
+         debug!("Fetching user info (name '{name}')");
++        let slug = user_slug(name);
+         let mut info = UserInfo::dummy();
+         info.user_name = cow!(name);
+-        info.user_profile_url = Cow::Owned(format!("/user:info/{name}"));
++        info.user_slug = Cow::Owned(slug.clone());
++        info.user_profile_url =
++            Cow::Owned(format!("http://www.wikidot.com/user:info/{slug}"));
+         Some(info)
+     }
+ 
+@@ -197,6 +200,41 @@ impl Handle {
+     }
+ }
+ 
++/// Build the URL slug Wikidot uses for a user profile.
++///
++/// Spaces become hyphens and ASCII letters are lowercased; existing
++/// underscores and other characters are preserved.
++fn user_slug(name: &str) -> String {
++    name.trim()
++        .chars()
++        .map(|character| {
++            if character.is_whitespace() {
++                '-'
++            } else {
++                character.to_ascii_lowercase()
++            }
++        })
++        .collect()
++}
++
++#[test]
++fn user_profile_url_uses_hyphenated_absolute_slug() {
++    let info = Handle.get_user_info("Michal Frackowiak").unwrap();
++    assert_eq!(info.user_name, "Michal Frackowiak");
++    assert_eq!(info.user_slug, "michal-frackowiak");
++    assert_eq!(
++        info.user_profile_url,
++        "http://www.wikidot.com/user:info/michal-frackowiak",
++    );
++
++    let underscored = Handle.get_user_info("john_doe").unwrap();
++    assert_eq!(underscored.user_slug, "john_doe");
++    assert_eq!(
++        underscored.user_profile_url,
++        "http://www.wikidot.com/user:info/john_doe",
++    );
++}
++
+ impl BuildSiteUrl for Handle {
+     fn build_url(&self, site: &str, path: &str, extra: Option<&str>) -> String {
+         // TODO make this a parser setting
+diff --git a/src/render/html/context.rs b/src/render/html/context.rs
+index fe2af7df..35613dcd 100644
+--- a/src/render/html/context.rs
++++ b/src/render/html/context.rs
+@@ -75,6 +75,7 @@ where
+     code_snippet_index: NonZeroUsize,
+     table_of_contents_index: Incrementer,
+     equation_index: NonZeroUsize,
++    equation_labels: HashMap<String, NonZeroUsize>,
+     footnote_index: NonZeroUsize,
+ }
+ 
+@@ -124,6 +125,7 @@ impl<'i, 'h, 'e, 't> HtmlContext<'i, 'h, 'e, 't> {
+             code_snippet_index: NonZeroUsize::new(1).unwrap(),
+             table_of_contents_index: settings.id_indexer(),
+             equation_index: NonZeroUsize::new(1).unwrap(),
++            equation_labels: HashMap::new(),
+             footnote_index: NonZeroUsize::new(1).unwrap(),
+         }
+     }
+@@ -243,6 +245,22 @@ impl<'i, 'h, 'e, 't> HtmlContext<'i, 'h, 'e, 't> {
+         index
+     }
+ 
++    pub fn register_equation_label(&mut self, name: &str, index: NonZeroUsize) {
++        self.equation_labels.entry(name.to_owned()).or_insert(index);
++    }
++
++    pub fn equation_index_for_label(&self, name: &str) -> Option<NonZeroUsize> {
++        self.equation_labels.get(name).copied()
++    }
++
++    pub fn take_equation_labels(&mut self) -> HashMap<String, NonZeroUsize> {
++        std::mem::take(&mut self.equation_labels)
++    }
++
++    pub fn set_equation_labels(&mut self, labels: HashMap<String, NonZeroUsize>) {
++        self.equation_labels = labels;
++    }
++
+     pub fn next_footnote_index(&mut self) -> NonZeroUsize {
+         let index = self.footnote_index;
+         self.footnote_index = NonZeroUsize::new(index.get() + 1).unwrap();
+diff --git a/src/render/html/element/date.rs b/src/render/html/element/date.rs
+index b1aa48f4..966f21f2 100644
+--- a/src/render/html/element/date.rs
++++ b/src/render/html/element/date.rs
+@@ -21,13 +21,20 @@
+ use super::prelude::*;
+ use crate::tree::DateItem;
+ 
++const WIKIDOT_DEFAULT_DATE_FORMAT: &str = "%d %b %Y %H:%M";
++
+ pub fn render_date(
+     ctx: &mut HtmlContext,
+     date: DateItem,
+     date_format: Option<&str>,
+     hover: bool,
+ ) {
+-    let formatted_datetime = date.format_or_default(date_format, ctx.language());
++    let formatted_datetime = format_date_for_layout(
++        date,
++        date_format,
++        ctx.language(),
++        ctx.layout(),
++    );
+ 
+     match ctx.layout() {
+         Layout::Wikidot => {
+@@ -39,6 +46,31 @@ pub fn render_date(
+     }
+ }
+ 
++/// Format a date for the target layout.
++///
++/// Wikidot's default date display in the official examples is
++/// `15 Jul 2008 20:30` (equivalent to `%d %b %Y %H:%M`), not ftml's
++/// localized short-date default. Explicit formats keep their previous
++/// behavior and fall back to the localized default on error.
++fn format_date_for_layout(
++    date: DateItem,
++    date_format: Option<&str>,
++    language: &str,
++    layout: Layout,
++) -> String {
++    if layout == Layout::Wikidot && date_format.is_none() {
++        match date.format(Some(WIKIDOT_DEFAULT_DATE_FORMAT), language) {
++            Ok(formatted) => formatted,
++            Err(error) => {
++                warn!("Error formatting default Wikidot date: {error}");
++                date.format_or_default(None, language)
++            }
++        }
++    } else {
++        date.format_or_default(date_format, language)
++    }
++}
++
+ fn render_date_wikidot(
+     ctx: &mut HtmlContext,
+     date: DateItem,
+@@ -165,3 +197,22 @@ fn wikijump_date_class_includes_format() {
+ 
+     assert_eq!(class, "wj-date format_%25d.%20%25m.%20%25Y");
+ }
++
++#[test]
++fn wikidot_default_date_matches_official_example_without_format_class() {
++    use crate::data::PageInfo;
++    use crate::settings::{WikitextMode, WikitextSettings};
++    use crate::render::{Render, html::HtmlRender};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let mut input = "[[date 1216153821]]".to_string();
++    crate::preprocess(&mut input);
++    let tokens = crate::tokenize(&input);
++    let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++    let html = HtmlRender.render(&tree, &page_info, &settings);
++    assert!(html.body.contains(">15 Jul 2008 20:30</span>"), "{}", html.body);
++    assert!(html.body.contains("class=\"odate time_1216153821\""), "{}", html.body);
++    assert!(!html.body.contains("format_"), "{}", html.body);
++}
+diff --git a/src/render/html/element/image.rs b/src/render/html/element/image.rs
+index ceed1f72..895c9d7b 100644
+--- a/src/render/html/element/image.rs
++++ b/src/render/html/element/image.rs
+@@ -21,6 +21,7 @@
+ use super::prelude::*;
+ use crate::tree::{AnchorTarget, AttributeMap, FileSource, FloatAlignment, LinkLocation};
+ use crate::url::normalize_link;
++use std::borrow::Cow;
+ 
+ pub fn render_image(
+     ctx: &mut HtmlContext,
+@@ -50,13 +51,73 @@ pub fn render_image(
+ 
+     match source_url {
+         // Found URL
+-        Some(url) => render_image_element(ctx, &url, link, alignment, attributes, target),
++        Some(url) => {
++            let mut attributes = attributes.clone();
++            let mut url = url.into_owned();
++            if let Some(file_name) = local_file_name(source)
++                && let Some(size) = attributes.remove("size")
++                && matches!(size.as_ref(), "square" | "thumbnail" | "small" | "medium")
++            {
++                // Wikidot serves local image-size presets through its
++                // resized-images route (always a .jpg, regardless of source).
++                url = url.replace("/local--files/", "/local--resized-images/");
++                url = format!("{url}/{size}.jpg");
++                if !attributes.get().contains_key("alt") {
++                    attributes.insert("alt", Cow::Owned(file_name.to_owned()));
++                }
++            }
++            render_image_element(ctx, &url, link, alignment, &attributes, target)
++        }
+ 
+         // Missing or error
+         None => render_image_missing(ctx),
+     }
+ }
+ 
++fn local_file_name<'a>(source: &'a FileSource<'_>) -> Option<&'a str> {
++    match source {
++        FileSource::Url(_) => None,
++        FileSource::File1 { file }
++        | FileSource::File2 { file, .. }
++        | FileSource::File3 { file, .. } => Some(file),
++    }
++}
++
++#[test]
++fn wikidot_local_image_size_presets_use_resized_url_and_default_alt() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::render::{Render, html::HtmlRender};
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let render = |input: &str| -> String {
++        let mut text = input.to_string();
++        crate::preprocess(&mut text);
++        let tokens = crate::tokenize(&text);
++        let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++        HtmlRender.render(&tree, &page_info, &settings).body
++    };
++
++    let square = render("[[image example.jpg size=\"square\"]]");
++    assert!(square.contains("https://sandbox.wjfiles.com/local--resized-images/some-page/example.jpg/square.jpg"), "{square}");
++    assert!(square.contains("alt=\"example.jpg\""), "{square}");
++    assert!(!square.contains("size=\"square\""), "{square}");
++
++    let medium = render("[[image /another-page/example.jpg size=\"medium\" alt=\"custom\"]]");
++    assert!(medium.contains("https://sandbox.wjfiles.com/local--resized-images/another-page/example.jpg/medium.jpg"), "{medium}");
++    assert!(medium.contains("alt=\"custom\""), "{medium}");
++    assert!(!medium.contains("alt=\"example.jpg\""), "{medium}");
++    assert!(!medium.contains("size=\"medium\""), "{medium}");
++
++    let external = render("[[image http://example.com/a.jpg size=\"small\"]]");
++    assert!(external.contains("src=\"http://example.com/a.jpg\""), "{external}");
++    assert!(external.contains("size=\"small\""), "{external}");
++    assert!(!external.contains("local--resized-images"), "{external}");
++}
++
+ fn render_image_element(
+     ctx: &mut HtmlContext,
+     image_url: &str,
+diff --git a/src/render/html/element/math.rs b/src/render/html/element/math.rs
+index b06733b4..49a06201 100644
+--- a/src/render/html/element/math.rs
++++ b/src/render/html/element/math.rs
+@@ -43,6 +43,9 @@ pub fn render_math_block(ctx: &mut HtmlContext, name: Option<&str>, latex_source
+     );
+ 
+     let index = ctx.next_equation_index();
++    if let Some(name) = name {
++        ctx.register_equation_label(name, index);
++    }
+ 
+     render_latex(ctx, name, Some(index), latex_source, DisplayStyle::Block);
+ }
+@@ -139,6 +142,10 @@ fn render_latex(
+ 
+ pub fn render_equation_reference(ctx: &mut HtmlContext, name: &str) {
+     debug!("Rendering equation reference (name '{name}')");
++    let resolved = ctx
++        .equation_index_for_label(name)
++        .map(|index| str!(index.get()))
++        .unwrap_or_else(|| str!(name));
+ 
+     ctx.html()
+         .span()
+@@ -152,7 +159,7 @@ pub fn render_equation_reference(ctx: &mut HtmlContext, name: &str) {
+                     "type" => "button",
+                     "data-name" => name,
+                 ))
+-                .contents(name);
++                .contents(&resolved);
+ 
+             // Tooltip shown on hover.
+             ctx.html().span().attr(attr!(
+@@ -162,3 +169,24 @@ pub fn render_equation_reference(ctx: &mut HtmlContext, name: &str) {
+             // TODO tooltip contents
+         });
+ }
++
++#[test]
++fn equation_references_resolve_labels_to_numbers_including_forward_references() {
++    use crate::data::PageInfo;
++    use crate::layout::Layout;
++    use crate::render::{Render, html::HtmlRender};
++    use crate::settings::{WikitextMode, WikitextSettings};
++
++    let page_info = PageInfo::dummy();
++    let settings = WikitextSettings::from_mode(WikitextMode::Page, Layout::Wikidot);
++    let mut input = "Forward Eq. ([[eref second]]) and Eq. ([[eref first]]).\n\n[[math first]]\nA\n[[/math]]\n\n[[math second]]\nB\n[[/math]]\n\nUnknown [[eref missing]].".to_string();
++    crate::preprocess(&mut input);
++    let tokens = crate::tokenize(&input);
++    let (tree, errors) = crate::parse(&tokens, &page_info, &settings).into();
++    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
++    let html = HtmlRender.render(&tree, &page_info, &settings);
++
++    assert!(html.body.contains("data-name=\"first\">1</wj-equation-ref-marker>"));
++    assert!(html.body.contains("data-name=\"second\">2</wj-equation-ref-marker>"));
++    assert!(html.body.contains("data-name=\"missing\">missing</wj-equation-ref-marker>"));
++}
+diff --git a/src/render/html/element/text.rs b/src/render/html/element/text.rs
+index aa9b59d9..63ec86b7 100644
+--- a/src/render/html/element/text.rs
++++ b/src/render/html/element/text.rs
+@@ -83,6 +83,21 @@ pub fn render_code(ctx: &mut HtmlContext, language: Option<&str>, contents: &str
+         class
+     };
+ 
++    match ctx.layout() {
++        Layout::Wikidot => {
++            ctx.html()
++                .div()
++                .attr(attr!("class" => "code"))
++                .inner(|ctx| {
++                    ctx.html().pre().inner(|ctx| {
++                        ctx.html().code().contents(contents);
++                    });
++                });
++            return;
++        }
++        Layout::Wikijump => {}
++    }
++
+     ctx.html()
+         .element("wj-code")
+         .attr(attr!("class" => &class))
+diff --git a/src/render/html/element/user.rs b/src/render/html/element/user.rs
+index 92683a07..a90bcde2 100644
+--- a/src/render/html/element/user.rs
++++ b/src/render/html/element/user.rs
+@@ -114,12 +114,15 @@ fn render_user_wikijump(ctx: &mut HtmlContext, name: &str, show_avatar: bool) {
+                     info.user_id,
+                     info.user_name.as_ref(),
+                 );
++                // Keep Wikijump's own site-relative user route; the official
++                // absolute Wikidot slug URL is applied by the Wikidot renderer.
++                let profile_url = format!("/user:info/{name}");
+ 
+                 ctx.html()
+                     .a()
+                     .attr(attr!(
+                         "class" => "wj-user-info-link",
+-                        "href" => &info.user_profile_url,
++                        "href" => &profile_url,
+                     ))
+                     .inner(|ctx| {
+                         if show_avatar {
+diff --git a/src/render/html/mod.rs b/src/render/html/mod.rs
+index 2ed12294..6d2c5149 100644
+--- a/src/render/html/mod.rs
++++ b/src/render/html/mod.rs
+@@ -61,6 +61,20 @@ impl Render for HtmlRender {
+             },
+         );
+ 
++        // First pass discovers equation labels in render order, including
++        // equations that appear after their [[eref]] uses.
++        let mut discovery = HtmlContext::new(
++            page_info,
++            &Handle,
++            settings,
++            &tree.table_of_contents,
++            &tree.footnotes,
++            &tree.bibliographies,
++            tree.wikitext_len,
++        );
++        render_contents(&mut discovery, tree);
++        let equation_labels = discovery.take_equation_labels();
++
+         let mut ctx = HtmlContext::new(
+             page_info,
+             &Handle,
+@@ -70,6 +84,7 @@ impl Render for HtmlRender {
+             &tree.bibliographies,
+             tree.wikitext_len,
+         );
++        ctx.set_equation_labels(equation_labels);
+ 
+         // Crawl through elements and generate HTML
+         render_contents(&mut ctx, tree);
+diff --git a/src/tree/container.rs b/src/tree/container.rs
+index a08072d9..51793fd9 100644
+--- a/src/tree/container.rs
++++ b/src/tree/container.rs
+@@ -100,6 +100,8 @@ pub enum ContainerType {
+     Strikethrough,
+     Monospace,
+     Span,
++    /// An anchor-like container whose attributes may be populated by blocks.
++    Anchor,
+     Div,
+     Mark,
+     Blockquote,
+@@ -138,10 +140,11 @@ impl ContainerType {
+             ContainerType::Strikethrough => HtmlTag::new("s"),
+             ContainerType::Monospace => HtmlTag::with_class("code", "wj-monospace"),
+             ContainerType::Span => HtmlTag::new("span"),
++            ContainerType::Anchor => HtmlTag::new("a"),
+             ContainerType::Div => HtmlTag::new("div"),
+             ContainerType::Mark => HtmlTag::new("mark"),
+             ContainerType::Blockquote => HtmlTag::new("blockquote"),
+-            ContainerType::Note => HtmlTag::with_class("div", "wj-note"),
++            ContainerType::Note => HtmlTag::with_class("div", "wiki-note"),
+             ContainerType::Insertion => HtmlTag::new("ins"),
+             ContainerType::Deletion => HtmlTag::new("del"),
+             ContainerType::Hidden => HtmlTag::with_class("span", "wj-hidden"),
+@@ -172,6 +175,7 @@ impl ContainerType {
+             ContainerType::Strikethrough => true,
+             ContainerType::Monospace => true,
+             ContainerType::Span => true,
++            ContainerType::Anchor => true,
+             ContainerType::Div => false,
+             ContainerType::Mark => true,
+             ContainerType::Blockquote => false,
+diff --git a/test/code/basic/errors.json b/test/code/basic/errors.json
+new file mode 100644
+index 00000000..dbf9500f
+--- /dev/null
++++ b/test/code/basic/errors.json
+@@ -0,0 +1,32 @@
++[
++    {
++        "token": "identifier",
++        "rule": "block-code",
++        "span": [228, 229],
++        "kind": "not-supported-inline"
++    },
++    {
++        "token": "left-block",
++        "rule": "fallback",
++        "span": [209, 211],
++        "kind": "no-rules-match"
++    },
++    {
++        "token": "right-block",
++        "rule": "fallback",
++        "span": [226, 228],
++        "kind": "no-rules-match"
++    },
++    {
++        "token": "left-block-end",
++        "rule": "fallback",
++        "span": [248, 251],
++        "kind": "no-rules-match"
++    },
++    {
++        "token": "right-block",
++        "rule": "fallback",
++        "span": [255, 257],
++        "kind": "no-rules-match"
++    }
++]
+diff --git a/test/code/basic/tree.json b/test/code/basic/tree.json
+index 335d4982..2a08448a 100644
+--- a/test/code/basic/tree.json
++++ b/test/code/basic/tree.json
+@@ -93,18 +93,102 @@
+                     {
+                         "element": "text",
+                         "data": "INLINE"
++                    },
++                    {
++                        "element": "text",
++                        "data": "[["
++                    },
++                    {
++                        "element": "text",
++                        "data": "code"
++                    },
++                    {
++                        "element": "text",
++                        "data": " "
++                    },
++                    {
++                        "element": "text",
++                        "data": "type"
++                    },
++                    {
++                        "element": "text",
++                        "data": "="
++                    },
++                    {
++                        "element": "text",
++                        "data": "\""
++                    },
++                    {
++                        "element": "text",
++                        "data": "css"
++                    },
++                    {
++                        "element": "text",
++                        "data": "\""
++                    },
++                    {
++                        "element": "text",
++                        "data": "]]"
++                    },
++                    {
++                        "element": "text",
++                        "data": "a"
++                    },
++                    {
++                        "element": "text",
++                        "data": " "
++                    },
++                    {
++                        "element": "text",
++                        "data": "{"
++                    },
++                    {
++                        "element": "text",
++                        "data": " "
++                    },
++                    {
++                        "element": "text",
++                        "data": "display"
++                    },
++                    {
++                        "element": "text",
++                        "data": ":"
++                    },
++                    {
++                        "element": "text",
++                        "data": " "
++                    },
++                    {
++                        "element": "text",
++                        "data": "none"
++                    },
++                    {
++                        "element": "text",
++                        "data": ";"
++                    },
++                    {
++                        "element": "text",
++                        "data": " "
++                    },
++                    {
++                        "element": "text",
++                        "data": "}"
++                    },
++                    {
++                        "element": "text",
++                        "data": "[[/"
++                    },
++                    {
++                        "element": "text",
++                        "data": "code"
++                    },
++                    {
++                        "element": "text",
++                        "data": "]]"
+                     }
+                 ]
+             }
+         },
+-        {
+-            "element": "code",
+-            "data": {
+-                "contents": "a { display: none; }",
+-                "language": "css",
+-                "name": null
+-            }
+-        },
+         {
+             "element": "container",
+             "data": {
+@@ -156,11 +240,6 @@
+             "language": "python",
+             "name": null
+         },
+-        {
+-            "contents": "a { display: none; }",
+-            "language": "css",
+-            "name": null
+-        },
+         {
+             "contents": "public static final objective abstract interface class Foo {}",
+             "language": "java",
+diff --git a/test/code/revert/errors.json b/test/code/revert/errors.json
+index 81f84f37..7024b8f1 100644
+--- a/test/code/revert/errors.json
++++ b/test/code/revert/errors.json
+@@ -2,55 +2,91 @@
+     {
+         "token": "input-end",
+         "rule": "block-div",
+-        "span": [267, 267],
++        "span": [
++            267,
++            267
++        ],
+         "kind": "end-of-input"
+     },
+     {
+         "token": "left-block",
+         "rule": "fallback",
+-        "span": [0, 2],
++        "span": [
++            0,
++            2
++        ],
+         "kind": "no-rules-match"
+     },
+     {
+         "token": "right-block",
+         "rule": "fallback",
+-        "span": [5, 7],
++        "span": [
++            5,
++            7
++        ],
+         "kind": "no-rules-match"
+     },
+     {
+         "token": "input-end",
+         "rule": "block-div",
+-        "span": [267, 267],
++        "span": [
++            267,
++            267
++        ],
+         "kind": "end-of-input"
+     },
+     {
+         "token": "left-block",
+         "rule": "fallback",
+-        "span": [8, 10],
++        "span": [
++            8,
++            10
++        ],
+         "kind": "no-rules-match"
+     },
+     {
+         "token": "right-block",
+         "rule": "fallback",
+-        "span": [13, 15],
++        "span": [
++            13,
++            15
++        ],
+         "kind": "no-rules-match"
+     },
+     {
+         "token": "input-end",
+         "rule": "block-div",
+-        "span": [267, 267],
++        "span": [
++            267,
++            267
++        ],
+         "kind": "end-of-input"
+     },
+     {
+         "token": "left-block",
+         "rule": "fallback",
+-        "span": [16, 18],
++        "span": [
++            16,
++            18
++        ],
+         "kind": "no-rules-match"
+     },
+     {
+         "token": "right-block",
+         "rule": "fallback",
+-        "span": [21, 23],
++        "span": [
++            21,
++            23
++        ],
+         "kind": "no-rules-match"
++    },
++    {
++        "token": "input-end",
++        "rule": "block-code",
++        "span": [
++            267,
++            267
++        ],
++        "kind": "block-malformed-arguments"
+     }
+ ]
+diff --git a/test/math/block/output.html b/test/math/block/output.html
+index f1eeb348..a7ad4ba6 100644
+--- a/test/math/block/output.html
++++ b/test/math/block/output.html
+@@ -1,2 +1,2 @@
+ <div class="wj-math wj-math-block"><span class="wj-equation-number"><span class="wj-equation-paren wj-equation-paren-open">(</span>1<span class="wj-equation-paren wj-equation-paren-close">)</span></span><code class="wj-math-source wj-hidden" aria-hidden="true">A = \pi \cdot r^2</code><wj-math-ml class="wj-math-ml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>A</mi><mo>=</mo><mi>π</mi><mo>·</mo><msup><mi>r</mi><mn>2</mn></msup></math></wj-math-ml></div><div class="wj-math wj-math-block"><span class="wj-equation-number"><span class="wj-equation-paren wj-equation-paren-open">(</span>2<span class="wj-equation-paren wj-equation-paren-close">)</span></span><code class="wj-math-source wj-hidden" aria-hidden="true">C = 2\pi r</code><wj-math-ml class="wj-math-ml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>C</mi><mo>=</mo><mn>2</mn><mi>π</mi><mi>r</mi></math></wj-math-ml></div><div class="wj-math wj-math-block" data-name="quadratic-formula"><span class="wj-equation-number"><span class="wj-equation-paren wj-equation-paren-open">(</span>3<span class="wj-equation-paren wj-equation-paren-close">)</span></span><code class="wj-math-source wj-hidden" aria-hidden="true">x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}</code><wj-math-ml class="wj-math-ml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>x</mi><mo>=</mo><mfrac><mrow><mo>-</mo><mi>b</mi><mo>±</mo><msqrt><mrow><msup><mi>b</mi><mn>2</mn></msup><mo>-</mo><mn>4</mn><mi>a</mi><mi>c</mi></mrow></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></math></wj-math-ml></div><div class="wj-math wj-math-block" data-name="navier-stokes"><span class="wj-equation-number"><span class="wj-equation-paren wj-equation-paren-open">(</span>4<span class="wj-equation-paren wj-equation-paren-close">)</span></span><code class="wj-math-source wj-hidden" aria-hidden="true">\frac{\mathrm{D} \mathbf{u}}{\mathrm{D} t} =
+-\frac 1 \rho \nabla \cdot \boldsymbol{\sigma} + \mathbf{f}.</code><wj-math-ml class="wj-math-ml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mfrac><mrow><mi mathvariant="normal">D</mi><mi mathvariant="bold">u</mi></mrow><mrow><mi mathvariant="normal">D</mi><mi>t</mi></mrow></mfrac><mo>=</mo><mfrac><mn>1</mn><mi>ρ</mi></mfrac><mo>∇</mo><mo>·</mo><mi mathvariant="bold-italic">σ</mi><mo>+</mo><mi mathvariant="bold">f</mi><mo>.</mo></math></wj-math-ml></div><p>Apple<span class="wj-equation-ref"><wj-equation-ref-marker class="wj-equation-ref-marker" type="button" data-name="quadratic-formula">quadratic-formula</wj-equation-ref-marker><span class="wj-equation-ref-tooltip" aria-hidden="true"></span></span></p><p>Banana cherry<span class="wj-equation-ref"><wj-equation-ref-marker class="wj-equation-ref-marker" type="button" data-name="quadratic-formula">quadratic-formula</wj-equation-ref-marker><span class="wj-equation-ref-tooltip" aria-hidden="true"></span></span> Gooseberry</p><p>Pineapple<span class="wj-equation-ref"><wj-equation-ref-marker class="wj-equation-ref-marker" type="button" data-name="navier-stokes">navier-stokes</wj-equation-ref-marker><span class="wj-equation-ref-tooltip" aria-hidden="true"></span></span>Blueberry</p><p><strong>FAIL</strong></p><p>EMPTY[[math]]<br>[[/math]]</p><p>Durian[[eref]]</p>
++\frac 1 \rho \nabla \cdot \boldsymbol{\sigma} + \mathbf{f}.</code><wj-math-ml class="wj-math-ml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mfrac><mrow><mi mathvariant="normal">D</mi><mi mathvariant="bold">u</mi></mrow><mrow><mi mathvariant="normal">D</mi><mi>t</mi></mrow></mfrac><mo>=</mo><mfrac><mn>1</mn><mi>ρ</mi></mfrac><mo>∇</mo><mo>·</mo><mi mathvariant="bold-italic">σ</mi><mo>+</mo><mi mathvariant="bold">f</mi><mo>.</mo></math></wj-math-ml></div><p>Apple<span class="wj-equation-ref"><wj-equation-ref-marker class="wj-equation-ref-marker" type="button" data-name="quadratic-formula">3</wj-equation-ref-marker><span class="wj-equation-ref-tooltip" aria-hidden="true"></span></span></p><p>Banana cherry<span class="wj-equation-ref"><wj-equation-ref-marker class="wj-equation-ref-marker" type="button" data-name="quadratic-formula">3</wj-equation-ref-marker><span class="wj-equation-ref-tooltip" aria-hidden="true"></span></span> Gooseberry</p><p>Pineapple<span class="wj-equation-ref"><wj-equation-ref-marker class="wj-equation-ref-marker" type="button" data-name="navier-stokes">4</wj-equation-ref-marker><span class="wj-equation-ref-tooltip" aria-hidden="true"></span></span>Blueberry</p><p><strong>FAIL</strong></p><p>EMPTY[[math]]<br>[[/math]]</p><p>Durian[[eref]]</p>
+diff --git a/test/misc/hr/errors.json b/test/misc/hr/errors.json
+index fe51488c..d2d75320 100644
+--- a/test/misc/hr/errors.json
++++ b/test/misc/hr/errors.json
+@@ -1 +1,56 @@
+-[]
++[
++    {
++        "token": "paragraph-break",
++        "rule": "strikethrough-dash",
++        "span": [
++            96,
++            98
++        ],
++        "kind": "rule-failed"
++    },
++    {
++        "token": "double-dash",
++        "rule": "dash",
++        "span": [
++            93,
++            95
++        ],
++        "kind": "rule-failed"
++    },
++    {
++        "token": "double-dash",
++        "rule": "fallback",
++        "span": [
++            93,
++            95
++        ],
++        "kind": "no-rules-match"
++    },
++    {
++        "token": "input-end",
++        "rule": "strikethrough-dash",
++        "span": [
++            121,
++            121
++        ],
++        "kind": "end-of-input"
++    },
++    {
++        "token": "double-dash",
++        "rule": "dash",
++        "span": [
++            119,
++            121
++        ],
++        "kind": "rule-failed"
++    },
++    {
++        "token": "double-dash",
++        "rule": "fallback",
++        "span": [
++            119,
++            121
++        ],
++        "kind": "no-rules-match"
++    }
++]
+diff --git a/test/misc/hr/tree.json b/test/misc/hr/tree.json
+index 5ca71080..dc549a7a 100644
+--- a/test/misc/hr/tree.json
++++ b/test/misc/hr/tree.json
+@@ -121,13 +121,21 @@
+                     {
+                         "element": "text",
+                         "data": "3"
++                    },
++                    {
++                        "element": "line-break"
++                    },
++                    {
++                        "element": "text",
++                        "data": "--"
++                    },
++                    {
++                        "element": "text",
++                        "data": "-"
+                     }
+                 ]
+             }
+         },
+-        {
+-            "element": "horizontal-rule"
+-        },
+         {
+             "element": "container",
+             "data": {
+@@ -159,7 +167,7 @@
+                     },
+                     {
+                         "element": "text",
+-                        "data": "—"
++                        "data": "--"
+                     }
+                 ]
+             }
+diff --git a/test/note/basic/output.html b/test/note/basic/output.html
+index 4310d226..3b02b943 100644
+--- a/test/note/basic/output.html
++++ b/test/note/basic/output.html
+@@ -1 +1 @@
+-<p><div class="wj-note">This is a note block.</div></p><p><div class="wj-note"></div><br>Contents after note block(empty).</p><p><div class="wj-note">weird cases</div></p><p>Contents between note blocks.</p><p><div class="wj-note">weird cases</div></p><p><div class="wj-note"><div class="wj-note"></div></div></p><p><div class="wj-note"><div class="wj-note">Contents between note blocks.</div></div></p><p><div class="wj-note">Another Content<div class="wj-note">Contents between note blocks.</div></div></p><p><div class="wj-note">Another Content<div class="wj-note">Contents between note blocks.</div><br>Another Content</div></p><p><div class="wj-note">中文测试：这是一个 FTML Unicode 测试。<br>日本語テスト：こんにちは世界！<br>これは日本語の文章です。<br><br>全角：<br>！ ＂ ＃ ＄ ％ ＆ ’ （ ） ＊ ＋ ， － ． ／<br>： ； ＜ ＝ ＞ ？ ＠ ［ ＼ ］ ＾ ＿ ｀<br>Full-width letters:<br>ＡＢＣＤＥＦＧ<br>ａｂｃｄｅｆｇ<br>１２３４５６７８９０<br>Emoji:<br>😀 😃 😄 😁 😂 🤣 😊 😎 🚀 🔥 ⚡<br>🌍 🌙 ⭐ 🧪 🦀 🦖 🎮<br>Mixed:<br>FTML test🚀：日本語＋中文＋emoji😀＋全角符号。</div></p>
++<div class="wiki-note"><p>This is a note block.</p></div><div class="wiki-note"></div><p>Contents after note block(empty).</p><div class="wiki-note"><p>weird cases</p></div><p>Contents between note blocks.</p><div class="wiki-note"><p>weird cases</p></div><div class="wiki-note"><div class="wiki-note"></div></div><div class="wiki-note"><div class="wiki-note"><p>Contents between note blocks.</p></div></div><div class="wiki-note"><p>Another Content</p><div class="wiki-note"><p>Contents between note blocks.</p></div></div><div class="wiki-note"><p>Another Content</p><div class="wiki-note"><p>Contents between note blocks.</p></div><p>Another Content</p></div><div class="wiki-note"><p>中文测试：这是一个 FTML Unicode 测试。</p><p>日本語テスト：こんにちは世界！<br>これは日本語の文章です。</p><p>全角：<br>！ ＂ ＃ ＄ ％ ＆ ’ （ ） ＊ ＋ ， － ． ／<br>： ； ＜ ＝ ＞ ？ ＠ ［ ＼ ］ ＾ ＿ ｀</p><p>Full-width letters:<br>ＡＢＣＤＥＦＧ<br>ａｂｃｄｅｆｇ<br>１２３４５６７８９０</p><p>Emoji:<br>😀 😃 😄 😁 😂 🤣 😊 😎 🚀 🔥 ⚡<br>🌍 🌙 ⭐ 🧪 🦀 🦖 🎮</p><p>Mixed:<br>FTML test🚀：日本語＋中文＋emoji😀＋全角符号。</p></div>
+diff --git a/test/note/basic/tree.json b/test/note/basic/tree.json
+index bf4763ea..52e188e5 100644
+--- a/test/note/basic/tree.json
++++ b/test/note/basic/tree.json
+@@ -3,13 +3,13 @@
+         {
+             "element": "container",
+             "data": {
+-                "type": "paragraph",
++                "type": "note",
+                 "attributes": {},
+                 "elements": [
+                     {
+                         "element": "container",
+                         "data": {
+-                            "type": "note",
++                            "type": "paragraph",
+                             "attributes": {},
+                             "elements": [
+                                 {
+@@ -58,23 +58,20 @@
+                 ]
+             }
+         },
++        {
++            "element": "container",
++            "data": {
++                "type": "note",
++                "attributes": {},
++                "elements": []
++            }
++        },
+         {
+             "element": "container",
+             "data": {
+                 "type": "paragraph",
+                 "attributes": {},
+                 "elements": [
+-                    {
+-                        "element": "container",
+-                        "data": {
+-                            "type": "note",
+-                            "attributes": {},
+-                            "elements": []
+-                        }
+-                    },
+-                    {
+-                        "element": "line-break"
+-                    },
+                     {
+                         "element": "text",
+                         "data": "Contents"
+@@ -125,13 +122,13 @@
+         {
+             "element": "container",
+             "data": {
+-                "type": "paragraph",
++                "type": "note",
+                 "attributes": {},
+                 "elements": [
+                     {
+                         "element": "container",
+                         "data": {
+-                            "type": "note",
++                            "type": "paragraph",
+                             "attributes": {},
+                             "elements": [
+                                 {
+@@ -196,13 +193,13 @@
+         {
+             "element": "container",
+             "data": {
+-                "type": "paragraph",
++                "type": "note",
+                 "attributes": {},
+                 "elements": [
+                     {
+                         "element": "container",
+                         "data": {
+-                            "type": "note",
++                            "type": "paragraph",
+                             "attributes": {},
+                             "elements": [
+                                 {
+@@ -226,7 +223,7 @@
+         {
+             "element": "container",
+             "data": {
+-                "type": "paragraph",
++                "type": "note",
+                 "attributes": {},
+                 "elements": [
+                     {
+@@ -234,16 +231,7 @@
+                         "data": {
+                             "type": "note",
+                             "attributes": {},
+-                            "elements": [
+-                                {
+-                                    "element": "container",
+-                                    "data": {
+-                                        "type": "note",
+-                                        "attributes": {},
+-                                        "elements": []
+-                                    }
+-                                }
+-                            ]
++                            "elements": []
+                         }
+                     }
+                 ]
+@@ -252,7 +240,7 @@
+         {
+             "element": "container",
+             "data": {
+-                "type": "paragraph",
++                "type": "note",
+                 "attributes": {},
+                 "elements": [
+                     {
+@@ -264,7 +252,7 @@
+                                 {
+                                     "element": "container",
+                                     "data": {
+-                                        "type": "note",
++                                        "type": "paragraph",
+                                         "attributes": {},
+                                         "elements": [
+                                             {
+@@ -311,13 +299,13 @@
+         {
+             "element": "container",
+             "data": {
+-                "type": "paragraph",
++                "type": "note",
+                 "attributes": {},
+                 "elements": [
+                     {
+                         "element": "container",
+                         "data": {
+-                            "type": "note",
++                            "type": "paragraph",
+                             "attributes": {},
+                             "elements": [
+                                 {
+@@ -331,11 +319,20 @@
+                                 {
+                                     "element": "text",
+                                     "data": "Content"
+-                                },
++                                }
++                            ]
++                        }
++                    },
++                    {
++                        "element": "container",
++                        "data": {
++                            "type": "note",
++                            "attributes": {},
++                            "elements": [
+                                 {
+                                     "element": "container",
+                                     "data": {
+-                                        "type": "note",
++                                        "type": "paragraph",
+                                         "attributes": {},
+                                         "elements": [
+                                             {
+@@ -382,13 +379,13 @@
+         {
+             "element": "container",
+             "data": {
+-                "type": "paragraph",
++                "type": "note",
+                 "attributes": {},
+                 "elements": [
+                     {
+                         "element": "container",
+                         "data": {
+-                            "type": "note",
++                            "type": "paragraph",
+                             "attributes": {},
+                             "elements": [
+                                 {
+@@ -402,11 +399,20 @@
+                                 {
+                                     "element": "text",
+                                     "data": "Content"
+-                                },
++                                }
++                            ]
++                        }
++                    },
++                    {
++                        "element": "container",
++                        "data": {
++                            "type": "note",
++                            "attributes": {},
++                            "elements": [
+                                 {
+                                     "element": "container",
+                                     "data": {
+-                                        "type": "note",
++                                        "type": "paragraph",
+                                         "attributes": {},
+                                         "elements": [
+                                             {
+@@ -443,10 +449,16 @@
+                                             }
+                                         ]
+                                     }
+-                                },
+-                                {
+-                                    "element": "line-break"
+-                                },
++                                }
++                            ]
++                        }
++                    },
++                    {
++                        "element": "container",
++                        "data": {
++                            "type": "paragraph",
++                            "attributes": {},
++                            "elements": [
+                                 {
+                                     "element": "text",
+                                     "data": "Another"
+@@ -468,13 +480,13 @@
+         {
+             "element": "container",
+             "data": {
+-                "type": "paragraph",
++                "type": "note",
+                 "attributes": {},
+                 "elements": [
+                     {
+                         "element": "container",
+                         "data": {
+-                            "type": "note",
++                            "type": "paragraph",
+                             "attributes": {},
+                             "elements": [
+                                 {
+@@ -544,10 +556,16 @@
+                                 {
+                                     "element": "text",
+                                     "data": "。"
+-                                },
+-                                {
+-                                    "element": "line-break"
+-                                },
++                                }
++                            ]
++                        }
++                    },
++                    {
++                        "element": "container",
++                        "data": {
++                            "type": "paragraph",
++                            "attributes": {},
++                            "elements": [
+                                 {
+                                     "element": "text",
+                                     "data": "日"
+@@ -658,13 +676,16 @@
+                                 {
+                                     "element": "text",
+                                     "data": "。"
+-                                },
+-                                {
+-                                    "element": "line-break"
+-                                },
+-                                {
+-                                    "element": "line-break"
+-                                },
++                                }
++                            ]
++                        }
++                    },
++                    {
++                        "element": "container",
++                        "data": {
++                            "type": "paragraph",
++                            "attributes": {},
++                            "elements": [
+                                 {
+                                     "element": "text",
+                                     "data": "全"
+@@ -898,10 +919,16 @@
+                                 {
+                                     "element": "text",
+                                     "data": "｀"
+-                                },
+-                                {
+-                                    "element": "line-break"
+-                                },
++                                }
++                            ]
++                        }
++                    },
++                    {
++                        "element": "container",
++                        "data": {
++                            "type": "paragraph",
++                            "attributes": {},
++                            "elements": [
+                                 {
+                                     "element": "text",
+                                     "data": "Full"
+@@ -1030,10 +1057,16 @@
+                                 {
+                                     "element": "text",
+                                     "data": "０"
+-                                },
+-                                {
+-                                    "element": "line-break"
+-                                },
++                                }
++                            ]
++                        }
++                    },
++                    {
++                        "element": "container",
++                        "data": {
++                            "type": "paragraph",
++                            "attributes": {},
++                            "elements": [
+                                 {
+                                     "element": "text",
+                                     "data": "Emoji"
+@@ -1183,10 +1216,16 @@
+                                 {
+                                     "element": "text",
+                                     "data": "🎮"
+-                                },
+-                                {
+-                                    "element": "line-break"
+-                                },
++                                }
++                            ]
++                        }
++                    },
++                    {
++                        "element": "container",
++                        "data": {
++                            "type": "paragraph",
++                            "attributes": {},
++                            "elements": [
+                                 {
+                                     "element": "text",
+                                     "data": "Mixed"
+diff --git a/test/size/basic/errors.json b/test/size/basic/errors.json
+new file mode 100644
+index 00000000..1d6b6b25
+--- /dev/null
++++ b/test/size/basic/errors.json
+@@ -0,0 +1,92 @@
++[
++    {
++        "token": "identifier",
++        "rule": "block-size",
++        "span": [
++            13,
++            18
++        ],
++        "kind": "block-malformed-arguments"
++    },
++    {
++        "token": "left-block",
++        "rule": "fallback",
++        "span": [
++            0,
++            2
++        ],
++        "kind": "no-rules-match"
++    },
++    {
++        "token": "right-block",
++        "rule": "fallback",
++        "span": [
++            11,
++            13
++        ],
++        "kind": "no-rules-match"
++    },
++    {
++        "token": "left-block-end",
++        "rule": "fallback",
++        "span": [
++            18,
++            21
++        ],
++        "kind": "no-rules-match"
++    },
++    {
++        "token": "right-block",
++        "rule": "fallback",
++        "span": [
++            25,
++            27
++        ],
++        "kind": "no-rules-match"
++    },
++    {
++        "token": "identifier",
++        "rule": "block-size",
++        "span": [
++            70,
++            75
++        ],
++        "kind": "block-malformed-arguments"
++    },
++    {
++        "token": "left-block",
++        "rule": "fallback",
++        "span": [
++            58,
++            60
++        ],
++        "kind": "no-rules-match"
++    },
++    {
++        "token": "right-block",
++        "rule": "fallback",
++        "span": [
++            68,
++            70
++        ],
++        "kind": "no-rules-match"
++    },
++    {
++        "token": "left-block-end",
++        "rule": "fallback",
++        "span": [
++            75,
++            78
++        ],
++        "kind": "no-rules-match"
++    },
++    {
++        "token": "right-block",
++        "rule": "fallback",
++        "span": [
++            82,
++            84
++        ],
++        "kind": "no-rules-match"
++    }
++]
+diff --git a/test/size/basic/tree.json b/test/size/basic/tree.json
+index 368a68c1..1923bcfc 100644
+--- a/test/size/basic/tree.json
++++ b/test/size/basic/tree.json
+@@ -7,19 +7,40 @@
+                 "attributes": {},
+                 "elements": [
+                     {
+-                        "element": "container",
+-                        "data": {
+-                            "type": "size",
+-                            "attributes": {
+-                                "style": "font-size: 12pt;"
+-                            },
+-                            "elements": [
+-                                {
+-                                    "element": "text",
+-                                    "data": "Apple"
+-                                }
+-                            ]
+-                        }
++                        "element": "text",
++                        "data": "[["
++                    },
++                    {
++                        "element": "text",
++                        "data": "size"
++                    },
++                    {
++                        "element": "text",
++                        "data": " "
++                    },
++                    {
++                        "element": "text",
++                        "data": "12pt"
++                    },
++                    {
++                        "element": "text",
++                        "data": "]]"
++                    },
++                    {
++                        "element": "text",
++                        "data": "Apple"
++                    },
++                    {
++                        "element": "text",
++                        "data": "[[/"
++                    },
++                    {
++                        "element": "text",
++                        "data": "size"
++                    },
++                    {
++                        "element": "text",
++                        "data": "]]"
+                     }
+                 ]
+             }
+@@ -55,19 +76,40 @@
+                 "attributes": {},
+                 "elements": [
+                     {
+-                        "element": "container",
+-                        "data": {
+-                            "type": "size",
+-                            "attributes": {
+-                                "style": "font-size: 2vh;"
+-                            },
+-                            "elements": [
+-                                {
+-                                    "element": "text",
+-                                    "data": "Melon"
+-                                }
+-                            ]
+-                        }
++                        "element": "text",
++                        "data": "[["
++                    },
++                    {
++                        "element": "text",
++                        "data": "size"
++                    },
++                    {
++                        "element": "text",
++                        "data": " "
++                    },
++                    {
++                        "element": "text",
++                        "data": "2vh"
++                    },
++                    {
++                        "element": "text",
++                        "data": "]]"
++                    },
++                    {
++                        "element": "text",
++                        "data": "Melon"
++                    },
++                    {
++                        "element": "text",
++                        "data": "[[/"
++                    },
++                    {
++                        "element": "text",
++                        "data": "size"
++                    },
++                    {
++                        "element": "text",
++                        "data": "]]"
+                     }
+                 ]
+             }
+diff --git a/test/strikethrough/fail/errors.json b/test/strikethrough/fail/errors.json
+index 31089b6b..37084d17 100644
+--- a/test/strikethrough/fail/errors.json
++++ b/test/strikethrough/fail/errors.json
+@@ -1,32 +1,128 @@
+ [
++    {
++        "token": "paragraph-break",
++        "rule": "strikethrough-dash",
++        "span": [
++            30,
++            32
++        ],
++        "kind": "rule-failed"
++    },
++    {
++        "token": "double-dash",
++        "rule": "dash",
++        "span": [
++            0,
++            2
++        ],
++        "kind": "rule-failed"
++    },
++    {
++        "token": "double-dash",
++        "rule": "fallback",
++        "span": [
++            0,
++            2
++        ],
++        "kind": "no-rules-match"
++    },
++    {
++        "token": "paragraph-break",
++        "rule": "strikethrough-dash",
++        "span": [
++            62,
++            64
++        ],
++        "kind": "rule-failed"
++    },
++    {
++        "token": "double-dash",
++        "rule": "dash",
++        "span": [
++            32,
++            34
++        ],
++        "kind": "rule-failed"
++    },
++    {
++        "token": "double-dash",
++        "rule": "fallback",
++        "span": [
++            32,
++            34
++        ],
++        "kind": "no-rules-match"
++    },
++    {
++        "token": "paragraph-break",
++        "rule": "strikethrough-dash",
++        "span": [
++            69,
++            71
++        ],
++        "kind": "rule-failed"
++    },
++    {
++        "token": "double-dash",
++        "rule": "dash",
++        "span": [
++            67,
++            69
++        ],
++        "kind": "rule-failed"
++    },
++    {
++        "token": "double-dash",
++        "rule": "fallback",
++        "span": [
++            67,
++            69
++        ],
++        "kind": "no-rules-match"
++    },
+     {
+         "token": "clear-float-both",
+         "rule": "page",
+-        "span": [112, 116],
++        "span": [
++            112,
++            116
++        ],
+         "kind": "not-start-of-line"
+     },
+     {
+         "token": "clear-float-both",
+         "rule": "fallback",
+-        "span": [112, 116],
++        "span": [
++            112,
++            116
++        ],
+         "kind": "no-rules-match"
+     },
+     {
+         "token": "input-end",
+         "rule": "block-strikethrough",
+-        "span": [138, 138],
++        "span": [
++            138,
++            138
++        ],
+         "kind": "end-of-input"
+     },
+     {
+         "token": "left-block",
+         "rule": "fallback",
+-        "span": [118, 120],
++        "span": [
++            118,
++            120
++        ],
+         "kind": "no-rules-match"
+     },
+     {
+         "token": "right-block",
+         "rule": "fallback",
+-        "span": [121, 123],
++        "span": [
++            121,
++            123
++        ],
+         "kind": "no-rules-match"
+     }
+ ]
+diff --git a/test/strikethrough/fail/tree.json b/test/strikethrough/fail/tree.json
+index b5214e12..aa09f0d8 100644
+--- a/test/strikethrough/fail/tree.json
++++ b/test/strikethrough/fail/tree.json
+@@ -8,7 +8,7 @@
+                 "elements": [
+                     {
+                         "element": "text",
+-                        "data": "—"
++                        "data": "--"
+                     },
+                     {
+                         "element": "text",
+@@ -57,7 +57,7 @@
+                 "elements": [
+                     {
+                         "element": "text",
+-                        "data": "—"
++                        "data": "--"
+                     },
+                     {
+                         "element": "text",
+@@ -94,7 +94,7 @@
+                     },
+                     {
+                         "element": "text",
+-                        "data": "—"
++                        "data": "--"
+                     }
+                 ]
+             }
+diff --git a/test/user/basic/wikidot.html b/test/user/basic/wikidot.html
+index 3ae11a24..8ddd0b74 100644
+--- a/test/user/basic/wikidot.html
++++ b/test/user/basic/wikidot.html
+@@ -1 +1 @@
+-<p>User normal: <span class="printuser"><a href="/user:info/Alice" onclick="WIKIDOT.page.listeners.userInfo(0); return false;">Alice</a></span><br>User with star: <span class="printuser avatarhover"><a href="/user:info/Bob" onclick="WIKIDOT.page.listeners.userInfo(0); return false;"><img class="small" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAADPElEQVRoBe1Yz0s6QRSf/frtIFpQGXqQik6GG9atg167iYdEunTv2FXoH+hueujsuUsQdAg7FFSHQDqI5ElQTPCgotRuTozg0PxYfa59v7vBDiy77zPz3nw++96M7igYY4x+cfvzi7kPqTsCrM6gkwEnAzO+ActK6PPzE62trSFFUYbXycmJOSnkd8Cqdnp6Sn6DhpfL5cL39/dTU0FTe/ygQ6vVwm63m4pQVRVrmjbVDJaVEKmXxcVFtL+/T0vn5eUFnZ2dURv0MJXcfzC4UCjQDJBy8vl8uNvtgmeytIQIy8FggIPBICOCrA1os7SESImQXSiVSjHVkslkENmlIA0kYLTVfb9DgkPHxONxZmi1WkWXl5cMZmhAUjXa6r7fIX7QMR8fH9jr9TJllEqlQO6gDBiq/6GOubk5tL29zUS7urpC7+/vDCYzbCGAEFNVleHX6XTQw8MDg8kM2wjY2toS+N3d3QkYD/zlAZn9P746w+GwMHWxWBQwHrBNBpaXl3luqFKpCBgPgDLAO42zyVYLaXxWFxYWBLd6vS5gPGCbDMgEdLtdnq9g20bA/Py8QE7TNAHjAdsIkJH1eDw8X8G2jYB+vy+Qky1sftCPL2J+cfITGtlvb29C1+rqqoDxgG0yUKvVeG5oc3NTwHgAlAHZ1mj2TfMERna5XB490vvOzg59NnqwTQZKpZLAMRqNChgP2EbA09MTw219fR1tbGwwmMwwJUBWUrLgUEzXdfT8/MwMTyQSjG1kmBIA2Z+NJpThj4+PqNfrMV0HBweMbWSABJAFS65AIDCMs7S0ZBTPFH5zc8P4kd1nd3eXwYwMkADiTP5YNRqNYZxIJGIUzxR+cXHB+B0fHzP2WAPy4UmOPg4PD+k3az6fh7iBxry+vtK45Jvb7/fjXq8H8iWDJp4LlctlHIvF6CR7e3tY13XwBJMGptNpGpsIyOVyk1yY/okCms0mPb9MJpO43W4zAWYx+v0+XllZoQJCodDUZ6MTBRCC2WwWX19fz8JV6nt+fk7JK4qCb29vpePGgSAB4wKY7SPrirzx0VnT0dGRqVAK8Rq7ym3eCd5G7arDEWB1ZpwMOBmY8Q38+hL6AuHLUi2wzjYWAAAAAElFTkSuQmCC" alt="Bob" style="background-image: url(https://www.wikidot.com/userkarma.php?u=4598089)"></a><a href="/user:info/Bob" onclick="WIKIDOT.page.listeners.userInfo(0); return false;">Bob</a></span></p><p>Weird: <span class="printuser"><a href="/user:info/SYSTEM" onclick="WIKIDOT.page.listeners.userInfo(0); return false;">SYSTEM</a></span> <span class="printuser"><a href="/user:info/anonyMOUs" onclick="WIKIDOT.page.listeners.userInfo(0); return false;">anonyMOUs</a></span></p>
++<p>User normal: <span class="printuser"><a href="http://www.wikidot.com/user:info/alice" onclick="WIKIDOT.page.listeners.userInfo(0); return false;">Alice</a></span><br>User with star: <span class="printuser avatarhover"><a href="http://www.wikidot.com/user:info/bob" onclick="WIKIDOT.page.listeners.userInfo(0); return false;"><img class="small" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAADPElEQVRoBe1Yz0s6QRSf/frtIFpQGXqQik6GG9atg167iYdEunTv2FXoH+hueujsuUsQdAg7FFSHQDqI5ElQTPCgotRuTozg0PxYfa59v7vBDiy77zPz3nw++96M7igYY4x+cfvzi7kPqTsCrM6gkwEnAzO+ActK6PPzE62trSFFUYbXycmJOSnkd8Cqdnp6Sn6DhpfL5cL39/dTU0FTe/ygQ6vVwm63m4pQVRVrmjbVDJaVEKmXxcVFtL+/T0vn5eUFnZ2dURv0MJXcfzC4UCjQDJBy8vl8uNvtgmeytIQIy8FggIPBICOCrA1os7SESImQXSiVSjHVkslkENmlIA0kYLTVfb9DgkPHxONxZmi1WkWXl5cMZmhAUjXa6r7fIX7QMR8fH9jr9TJllEqlQO6gDBiq/6GOubk5tL29zUS7urpC7+/vDCYzbCGAEFNVleHX6XTQw8MDg8kM2wjY2toS+N3d3QkYD/zlAZn9P746w+GwMHWxWBQwHrBNBpaXl3luqFKpCBgPgDLAO42zyVYLaXxWFxYWBLd6vS5gPGCbDMgEdLtdnq9g20bA/Py8QE7TNAHjAdsIkJH1eDw8X8G2jYB+vy+Qky1sftCPL2J+cfITGtlvb29C1+rqqoDxgG0yUKvVeG5oc3NTwHgAlAHZ1mj2TfMERna5XB490vvOzg59NnqwTQZKpZLAMRqNChgP2EbA09MTw219fR1tbGwwmMwwJUBWUrLgUEzXdfT8/MwMTyQSjG1kmBIA2Z+NJpThj4+PqNfrMV0HBweMbWSABJAFS65AIDCMs7S0ZBTPFH5zc8P4kd1nd3eXwYwMkADiTP5YNRqNYZxIJGIUzxR+cXHB+B0fHzP2WAPy4UmOPg4PD+k3az6fh7iBxry+vtK45Jvb7/fjXq8H8iWDJp4LlctlHIvF6CR7e3tY13XwBJMGptNpGpsIyOVyk1yY/okCms0mPb9MJpO43W4zAWYx+v0+XllZoQJCodDUZ6MTBRCC2WwWX19fz8JV6nt+fk7JK4qCb29vpePGgSAB4wKY7SPrirzx0VnT0dGRqVAK8Rq7ym3eCd5G7arDEWB1ZpwMOBmY8Q38+hL6AuHLUi2wzjYWAAAAAElFTkSuQmCC" alt="Bob" style="background-image: url(https://www.wikidot.com/userkarma.php?u=4598089)"></a><a href="http://www.wikidot.com/user:info/bob" onclick="WIKIDOT.page.listeners.userInfo(0); return false;">Bob</a></span></p><p>Weird: <span class="printuser"><a href="http://www.wikidot.com/user:info/system" onclick="WIKIDOT.page.listeners.userInfo(0); return false;">SYSTEM</a></span> <span class="printuser"><a href="http://www.wikidot.com/user:info/anonymous" onclick="WIKIDOT.page.listeners.userInfo(0); return false;">anonyMOUs</a></span></p>
